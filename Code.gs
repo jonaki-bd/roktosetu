@@ -67,9 +67,16 @@ function readRows_(name) {
 }
 
 function appendObj_(name, obj) {
-  ss_().getSheetByName(name).appendRow(HEADERS[name].map(function (h) {
+  var sh = ss_().getSheetByName(name);
+  sh.appendRow(HEADERS[name].map(function (h) {
     return obj[h] === undefined || obj[h] === null ? '' : obj[h];
   }));
+  // মোবাইল নম্বর যেন সংখ্যা হয়ে শুরুর 0 হারিয়ে না ফেলে — text হিসেবে আবার বসানো
+  var row = sh.getLastRow();
+  ['phone', 'whatsapp'].forEach(function (h) {
+    var c = HEADERS[name].indexOf(h);
+    if (c >= 0 && obj[h]) sh.getRange(row, c + 1).setNumberFormat('@').setValue(String(obj[h]));
+  });
 }
 
 function setCell_(name, row, col, value) {
