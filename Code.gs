@@ -1,5 +1,5 @@
 /**
- * রক্তসেতু (RoktoSetu) — Backend v5: Google Apps Script (V8) + Google Spreadsheet
+ * ওসমানীনগর রক্তদাতা বন্ধু — Backend v6: Google Apps Script (V8) + Google Spreadsheet
  * ==============================================================================
  * Deploy করার নিয়ম:
  *   1. একটি Google Spreadsheet খুলুন (নাম দিন যেমন "RoktoSetu DB")।
@@ -47,6 +47,13 @@
  *   - Push পাঠাতে UrlFetchApp লাগে — v5 deploy-এর পর প্রথমবার script owner-কে
  *     নতুন external-request permission অনুমোদন করতে হতে পারে (editor থেকে
  *     setup() বা যেকোনো function একবার Run করে Allow দিন)।
+ *
+ * v6 — Android অ্যাপে Firebase (FCM) push:
+ *   - অ্যাপ registerFcmToken দিয়ে token + group/district পাঠায় (fcm_tokens tab)।
+ *   - adminFcmSetup দিয়ে service account JSON বসালে client_email/private_key/
+ *     project_id Script Properties-এ থাকে — কোনো response-এ ফেরত যায় না।
+ *   - নতুন আবেদনে OneSignal-এর পাশাপাশি FCM HTTP v1-এ push যায়: আগে matching
+ *     group+district (HIGH priority), তারপর বাকিরা। মৃত token sheet থেকে মুছে যায়।
  *
  * Admin (sheet থেকে সরাসরিও করা যায়):
  *   - donors tab-এ status কলামে hidden লিখলে দাতা তালিকা থেকে লুকিয়ে যাবে,
@@ -99,9 +106,10 @@ var HEADERS = {
   donors: ['id','created_at','name','group','district','area','phone','whatsapp','gender','birth_year','weight','last_donation','never_donated','phone_public','paused','status','code','report_count','dob','pin_hash','pin_salt','verified','updated_at','notify_enabled','notify_group','notify_district'],
   requests: ['id','created_at','patient_name','hide_patient_name','problem','group','bags','hospital','district','area','needed_at','urgency','contact_name','phone','relation','note','status','code','report_count','contact_dob','pin_hash','pin_salt','updated_at','source','source_text','hemoglobin','needed_time_text'],
   volunteers: ['id','created_at','name','district','phone','interest','camp_interest','note','status','updated_at'],
-  reports: ['id','created_at','type','target_id','reason']
+  reports: ['id','created_at','type','target_id','reason'],
+  fcm_tokens: ['token','group','district','updated_at','created_at']
 };
-var TEXT_COLS = ['phone', 'whatsapp', 'dob', 'contact_dob']; // text হিসেবে রাখা হয় (0/তারিখ বিকৃতি রোধে)
+var TEXT_COLS = ['phone', 'whatsapp', 'dob', 'contact_dob', 'token']; // text হিসেবে রাখা হয় (0/তারিখ বিকৃতি রোধে)
 var LOCKOUT_MSG = 'অনেকবার ভুল চেষ্টা হয়েছে। ১৫ মিনিট পরে আবার চেষ্টা করুন।';
 
 /** ইংরেজি (case-insensitive) বা বাংলা জেলা দিলে canonical ইংরেজি, নইলে null */
@@ -144,7 +152,7 @@ function ensureSheets() {
   });
 }
 
-function setup() { ensureSheets(); Logger.log('RoktoSetu setup সম্পন্ন: donors, requests, volunteers, reports'); }
+function setup() { ensureSheets(); Logger.log('setup সম্পন্ন: donors, requests, volunteers, reports, fcm_tokens'); }
 
 /** Sheet-এর সব row object আকারে; _row = sheet-এর ১-ভিত্তিক row নম্বর */
 function readRows_(name) {
@@ -493,7 +501,10 @@ function doPost(e) {
       adminList: adminList_, adminUpdate: adminUpdate_,
       adminDelete: adminDelete_, adminResetPin: adminResetPin_,
       adminPushSetup: adminPushSetup_, adminPushStatus: adminPushStatus_,
-      adminPushTest: adminPushTest_
+      adminPushTest: adminPushTest_,
+      registerFcmToken: registerFcmToken_, deleteFcmToken: deleteFcmToken_,
+      adminFcmSetup: adminFcmSetup_, adminFcmStatus: adminFcmStatus_,
+      adminFcmTest: adminFcmTest_
     };
     if (!handlers[body.action]) return json_(fail_('অজানা অনুরোধ।'));
     return json_(handlers[body.action](body));
@@ -675,6 +686,7 @@ function createRequest_(b) {
   });
   // push ব্যর্থ হলেও আবেদন তৈরি সফলই থাকবে (ভেতরে try/catch)
   sendPushForRequest_({ group: b.group, bags: bags, hospital: hospital, district: district });
+  sendFcmForRequest_({ group: b.group, bags: bags, hospital: hospital, district: district });
   return { ok: true, id: id, code: code };
 }
 
@@ -1393,4 +1405,260 @@ function adminPushTest_(b) {
   } catch (e) {
     return fail_('Push পাঠাতে সমস্যা হয়েছে। আবার চেষ্টা করুন।');
   }
+}
+
+// ---------- Firebase Cloud Messaging (v6, Android অ্যাপ) ----------
+// Service account-এর client_email/private_key/project_id Script Properties-এ থাকে
+// (FCM_CLIENT_EMAIL / FCM_PRIVATE_KEY / FCM_PROJECT_ID) — কোনো response-এ যায় না।
+// Token fcm_tokens tab-এ; নতুন আবেদনে matching group+district আগে (HIGH), বাকিরা পরে।
+var FCM_SCOPE = 'https://www.googleapis.com/auth/firebase.messaging';
+var FCM_TOKEN_URL = 'https://oauth2.googleapis.com/token';
+var FCM_CHANNEL_ID = 'blood_requests'; // Android অ্যাপের notification channel-এর সঙ্গে মিলিয়ে
+
+function fcmConfigured_() {
+  var p = props_();
+  return !!(p.getProperty('FCM_CLIENT_EMAIL') && p.getProperty('FCM_PRIVATE_KEY') &&
+            p.getProperty('FCM_PROJECT_ID'));
+}
+
+/** FCM token-এর আকার যাচাই: দৈর্ঘ্য + charset (instanceId:APA91b… ধরনের) */
+function validFcmToken_(t) {
+  return typeof t === 'string' && t.length >= 20 && t.length <= 4096 &&
+    /^[A-Za-z0-9_\-:.]+$/.test(t);
+}
+
+/** অ্যাপ থেকে token নিবন্ধন/হালনাগাদ (upsert)। group/district খালি চলবে। */
+function registerFcmToken_(b) {
+  var token = String(b.token == null ? '' : b.token).trim();
+  if (!validFcmToken_(token)) return fail_('সঠিক notification token পাওয়া যায়নি।');
+  var group = String(b.group == null ? '' : b.group).trim();
+  if (group && GROUPS.indexOf(group) === -1) return fail_('সঠিক রক্তের গ্রুপ দিন।');
+  var district = '';
+  if (b.district) {
+    district = normalizeDistrict_(b.district);
+    if (!district) return fail_('সঠিক জেলা দিন।');
+  }
+  var nowIso = new Date().toISOString();
+  var rows = readRows_('fcm_tokens');
+  for (var i = 0; i < rows.length; i++) {
+    if (String(rows[i].token || '') === token) {
+      setCell_('fcm_tokens', rows[i]._row, 'group', group);
+      setCell_('fcm_tokens', rows[i]._row, 'district', district);
+      setCell_('fcm_tokens', rows[i]._row, 'updated_at', nowIso);
+      return { ok: true, registered: true, updated: true };
+    }
+  }
+  appendObj_('fcm_tokens', {
+    token: token, group: group, district: district,
+    updated_at: nowIso, created_at: nowIso
+  });
+  return { ok: true, registered: true, updated: false };
+}
+
+/** অ্যাপে নোটিফিকেশন বন্ধ করলে token মুছে ফেলা (token জানাটাই যথেষ্ট প্রমাণ) */
+function deleteFcmToken_(b) {
+  var token = String(b.token == null ? '' : b.token).trim();
+  if (!validFcmToken_(token)) return fail_('সঠিক notification token পাওয়া যায়নি।');
+  var rows = readRows_('fcm_tokens');
+  for (var i = 0; i < rows.length; i++) {
+    if (String(rows[i].token || '') === token) {
+      ss_().getSheetByName('fcm_tokens').deleteRow(rows[i]._row);
+      return { ok: true, deleted: true };
+    }
+  }
+  return { ok: true, deleted: false };
+}
+
+function adminFcmSetup_(b) {
+  // One-time bootstrap: allowed without admin token only while FCM is not yet
+  // configured (same pattern as setupAdmin). Once configured, admin token required.
+  if (fcmConfigured_() && !adminAuth_(b.token)) return fail_('Admin session মেয়াদ শেষ বা ভুল। আবার login করুন।');
+  var sa = b.serviceAccountJson;
+  if (typeof sa === 'string') {
+    try { sa = JSON.parse(sa); } catch (e) { return fail_('Service account JSON ঠিকমতো পড়া যায়নি।'); }
+  }
+  if (!sa || typeof sa !== 'object') return fail_('Service account JSON দিন।');
+  var email = String(sa.client_email || '').trim();
+  var key = String(sa.private_key || '').replace(/\\n/g, '\n').trim();
+  var projectId = String(sa.project_id || '').trim();
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return fail_('JSON-এ সঠিক client_email নেই।');
+  if (key.indexOf('-----BEGIN PRIVATE KEY-----') === -1 ||
+      key.indexOf('-----END PRIVATE KEY-----') === -1) return fail_('JSON-এ সঠিক private_key নেই।');
+  if (!/^[a-z0-9][a-z0-9\-]{2,60}$/.test(projectId)) return fail_('JSON-এ সঠিক project_id নেই।');
+  var p = props_();
+  p.setProperty('FCM_CLIENT_EMAIL', email);
+  p.setProperty('FCM_PRIVATE_KEY', key);
+  p.setProperty('FCM_PROJECT_ID', projectId);
+  try { CacheService.getScriptCache().remove('fcm_access_token'); } catch (e) {}
+  return { ok: true, configured: fcmConfigured_(), projectId: projectId };
+}
+
+function adminFcmStatus_(b) {
+  if (!adminAuth_(b.token)) return fail_('Admin session মেয়াদ শেষ বা ভুল। আবার login করুন।');
+  return {
+    ok: true,
+    configured: fcmConfigured_(),
+    projectId: props_().getProperty('FCM_PROJECT_ID') || null,
+    tokenCount: readRows_('fcm_tokens').length
+  };
+}
+
+function adminFcmTest_(b) {
+  if (!adminAuth_(b.token)) return fail_('Admin session মেয়াদ শেষ বা ভুল। আবার login করুন।');
+  if (!fcmConfigured_()) return fail_('Firebase এখনো setup করা হয়নি।');
+  var title = clean_(b.title, 80) || '🩸 Test notification';
+  var body = clean_(b.body, 200) || 'অ্যাপের push notification ঠিকমতো কাজ করছে।';
+  var rows = readRows_('fcm_tokens');
+  if (!rows.length) return { ok: true, sent: 0, failed: 0, removed: 0, tokenCount: 0 };
+  var result = sendFcmToRows_(rows, title, body, { type: 'fcm_test' }, true);
+  return { ok: true, sent: result.sent, failed: result.failed, removed: result.removed,
+           tokenCount: rows.length };
+}
+
+/** base64url (padding ছাড়া) — string বা byte array দুটোই চলবে */
+function b64url_(input) {
+  return Utilities.base64EncodeWebSafe(input).replace(/=+$/, '');
+}
+
+/** Service account JWT বানিয়ে OAuth access token; CacheService-এ ~৫০ মিনিট cache */
+function fcmAccessToken_() {
+  var cache = null;
+  try { cache = CacheService.getScriptCache(); } catch (e) {}
+  if (cache) {
+    var cached = cache.get('fcm_access_token');
+    if (cached) return cached;
+  }
+  var p = props_();
+  var now = Math.floor(Date.now() / 1000);
+  var header = b64url_(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
+  var claims = b64url_(JSON.stringify({
+    iss: p.getProperty('FCM_CLIENT_EMAIL'),
+    scope: FCM_SCOPE,
+    aud: FCM_TOKEN_URL,
+    iat: now,
+    exp: now + 3600
+  }));
+  var signingInput = header + '.' + claims;
+  var signature = Utilities.computeRsaSha256Signature(
+    signingInput, p.getProperty('FCM_PRIVATE_KEY'));
+  var jwt = signingInput + '.' + b64url_(signature);
+  var res = UrlFetchApp.fetch(FCM_TOKEN_URL, {
+    method: 'post',
+    contentType: 'application/x-www-form-urlencoded',
+    payload: 'grant_type=' + encodeURIComponent('urn:ietf:params:oauth:grant-type:jwt-bearer') +
+             '&assertion=' + encodeURIComponent(jwt),
+    muteHttpExceptions: true
+  });
+  if (res.getResponseCode() < 200 || res.getResponseCode() >= 300) {
+    throw new Error('FCM OAuth ব্যর্থ (HTTP ' + res.getResponseCode() + ')');
+  }
+  var parsed = JSON.parse(res.getContentText() || '{}');
+  if (!parsed.access_token) throw new Error('FCM OAuth token পাওয়া যায়নি');
+  var ttl = Math.min(3000, Math.max(60, (Number(parsed.expires_in) || 3600) - 300));
+  if (cache) { try { cache.put('fcm_access_token', parsed.access_token, ttl); } catch (e) {} }
+  return parsed.access_token;
+}
+
+/** একটি FCM HTTP v1 message payload (pure function — test-এ যাচাই হয়) */
+function buildFcmMessage_(token, title, body, data, highPriority) {
+  var dataStrings = {};
+  Object.keys(data || {}).forEach(function (k) { dataStrings[k] = String(data[k]); });
+  dataStrings.url = PUSH_URL;
+  return {
+    message: {
+      token: token,
+      notification: { title: title, body: body },
+      data: dataStrings,
+      android: {
+        priority: highPriority ? 'HIGH' : 'NORMAL',
+        ttl: '86400s',
+        notification: { channel_id: FCM_CHANNEL_ID, sound: 'default' }
+      }
+    }
+  };
+}
+
+/** token মৃত কিনা: UNREGISTERED, অথবা token-সংক্রান্ত INVALID_ARGUMENT */
+function fcmErrorIsDeadToken_(status, responseText) {
+  var text = String(responseText || '');
+  if (text.indexOf('UNREGISTERED') !== -1) return true;
+  if (status === 404) return true;
+  if (text.indexOf('INVALID_ARGUMENT') !== -1 &&
+      /token|registration/i.test(text)) return true;
+  return false;
+}
+
+/** matching group+district আগে, বাকিরা পরে (pure function) */
+function partitionFcmTokens_(rows, group, district) {
+  var matching = [], rest = [];
+  rows.forEach(function (r) {
+    if (String(r.group || '') === group && String(r.district || '') === district &&
+        group && district) matching.push(r);
+    else rest.push(r);
+  });
+  return [matching, rest];
+}
+
+/**
+ * একদল token-row-তে FCM পাঠানো (fetchAll, ১০০ করে chunk)।
+ * মৃত token sheet থেকে মুছে ফেলা হয়। ফেরত {sent, failed, removed}।
+ */
+function sendFcmToRows_(rows, title, body, data, highPriority) {
+  var out = { sent: 0, failed: 0, removed: 0 };
+  if (!rows.length) return out;
+  var accessToken = fcmAccessToken_();
+  var url = 'https://fcm.googleapis.com/v1/projects/' +
+    encodeURIComponent(props_().getProperty('FCM_PROJECT_ID')) + '/messages:send';
+  var deadRows = [];
+  for (var start = 0; start < rows.length; start += 100) {
+    var chunk = rows.slice(start, start + 100);
+    var requests = chunk.map(function (r) {
+      return {
+        url: url,
+        method: 'post',
+        contentType: 'application/json',
+        headers: { Authorization: 'Bearer ' + accessToken },
+        payload: JSON.stringify(buildFcmMessage_(
+          String(r.token), title, body, data, highPriority)),
+        muteHttpExceptions: true
+      };
+    });
+    var responses = UrlFetchApp.fetchAll(requests);
+    responses.forEach(function (res, i) {
+      var status = res.getResponseCode();
+      if (status >= 200 && status < 300) { out.sent++; return; }
+      out.failed++;
+      if (fcmErrorIsDeadToken_(status, res.getContentText())) deadRows.push(chunk[i]._row);
+    });
+  }
+  if (deadRows.length) {
+    var sh = ss_().getSheetByName('fcm_tokens');
+    deadRows.sort(function (a, b) { return b - a; }); // নিচ থেকে মুছলে row নম্বর সরে না
+    deadRows.forEach(function (rowNum) {
+      try { sh.deleteRow(rowNum); out.removed++; } catch (e) {}
+    });
+  }
+  return out;
+}
+
+/** নতুন আবেদনে FCM: matching আগে (HIGH), বাকিরা পরে; ব্যর্থতা নীরবে বাদ */
+function sendFcmForRequest_(req) {
+  try {
+    if (!fcmConfigured_()) return;
+    var rows = readRows_('fcm_tokens').filter(function (r) {
+      return validFcmToken_(String(r.token || ''));
+    });
+    if (!rows.length) return;
+    var group = String(req.group || ''), district = String(req.district || '');
+    var bags = Number(req.bags) || 0, hospital = String(req.hospital || '');
+    var body = group + ' গ্রুপের ' + bags + ' ব্যাগ রক্ত দরকার — ' + hospital + ', ' + district + '।';
+    var data = { type: 'blood_request', group: group, district: district };
+    var parts = partitionFcmTokens_(rows, group, district);
+    try {
+      sendFcmToRows_(parts[0], '🩸 আপনার গ্রুপের জরুরি রক্ত দরকার', body, data, true);
+    } catch (e) { /* matching ব্যর্থ হলেও বাকিদেরটা চলবে */ }
+    try {
+      sendFcmToRows_(parts[1], '🩸 জরুরি রক্তের আবেদন', body, data, false);
+    } catch (e) {}
+  } catch (e) { /* FCM ব্যর্থ হলে আবেদন তৈরি ব্যর্থ হবে না */ }
 }

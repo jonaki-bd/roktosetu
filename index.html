@@ -566,9 +566,9 @@ details.claim-box{background:var(--surface);margin-top:18px}
 }
 
 /* ---------- v5: compact home / import / notify ---------- */
-.hero.compact{padding:16px 16px 14px}
+.hero.compact{padding:14px 16px 14px}
 .hero.compact h1{font-size:clamp(22px,6.4vw,30px);margin:4px 0 6px}
-.hero.compact p.tag{margin:0 0 12px;font-size:14px}
+.hero.compact p.tag{margin:4px 0 12px;font-size:14px}
 .hero-cta.three{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
 .hero-cta.three .sos-cta{grid-column:span 2}
 .hero-cta .btn{min-width:0}
@@ -697,8 +697,7 @@ input.missing-field,select.missing-field{border-color:var(--red)!important;
     <div class="hero compact" id="hero">
       <div class="hero-inner" id="heroInner">
         <span class="live-pill"><span class="live-dot"></span><span id="heroLive">লাইভ — দাতা খোঁজ চলছে</span></span>
-        <p class="greet" id="greeting" style="margin:10px 0 0">আসসালামু আলাইকুম</p>
-        <h1>তুচ্ছ নয় রক্তদান,<br>বাঁচতে পারে <span class="accent">একটি প্রাণ</span></h1>
+        <p class="greet" id="greeting" style="margin:8px 0 0">আসসালামু আলাইকুম</p>
         <p class="tag">জরুরি মুহূর্তে কাছের প্রস্তুত দাতাকে খুঁজে পান — সম্পূর্ণ ফ্রি, সারা বাংলাদেশে।</p>
         <div class="hero-cta three">
           <button class="btn sos-cta" type="button" data-open-sos>
@@ -752,9 +751,9 @@ input.missing-field,select.missing-field{border-color:var(--red)!important;
 
     <footer>
       <p class="fname">ওসমানীনগর রক্তদাতা বন্ধু</p>
-      <p>তুচ্ছ নয় রক্তদান, বাঁচতে পারে একটি প্রাণ · স্থাপিত ২০২৫ · <b>রক্ত সম্পূর্ণ ফ্রি</b></p>
+      <p>স্থাপিত ২০২৫ · <b>রক্ত সম্পূর্ণ ফ্রি</b></p>
       <p style="font-size:15px;font-weight:700">জরুরি সেবা: <a href="tel:999">৯৯৯</a></p>
-      <p><a href="https://chat.whatsapp.com/LD6FBj1spTgBPTY0pCYV7n?s=sh&amp;p=a&amp;iam=2" target="_blank" rel="noopener">WhatsApp গ্রুপ ১</a> · <a href="https://chat.whatsapp.com/Egbp1YnQt9Q4XEc2WUAmqr?s=sw&amp;p=a&amp;iam=2" target="_blank" rel="noopener">WhatsApp গ্রুপ ২</a> · <a href="https://jonaki-bd.github.io/roktosetu/roktosetu-1.1.apk" data-app-install>অ্যাপ্লিকেশন ইনস্টল করুন</a></p>
+      <p><a href="https://jonaki-bd.github.io/roktosetu/roktosetu-1.2.apk" data-app-install>অ্যাপ্লিকেশন ইনস্টল করুন</a></p>
       <p><a href="#more">জানুন</a> · <a href="#my">আমার তথ্য</a> · <a href="#admin" style="color:var(--muted);font-weight:400">Admin</a></p>
       <p><small>এই ওয়েবসাইটের তথ্য সাধারণ সচেতনতার জন্য; এটি চিকিৎসা পরামর্শ নয়। রক্তদানের চূড়ান্ত সিদ্ধান্ত হাসপাতাল/ব্লাড ব্যাংকের পরীক্ষার পরই হবে।</small></p>
     </footer>
@@ -833,7 +832,6 @@ input.missing-field,select.missing-field{border-color:var(--red)!important;
         <div class="group-strip stagger" id="groupStrip" aria-live="polite"></div>
       </div>
       <div class="menu-list stagger" id="menuList"></div>
-      <div id="waGroupMore"></div>
       <div id="appInstallMore"></div>
     </div>
     <div id="morePanel" hidden></div>
@@ -1035,7 +1033,7 @@ function icon(name){ return '<svg class="ic" viewBox="0 0 24 24" aria-hidden="tr
 /* ================= WhatsApp গ্রুপ + অ্যাপ ইনস্টল ================= */
 var WA_GROUP_1="https://chat.whatsapp.com/LD6FBj1spTgBPTY0pCYV7n?s=sh&p=a&iam=2";
 var WA_GROUP_2="https://chat.whatsapp.com/Egbp1YnQt9Q4XEc2WUAmqr?s=sw&p=a&iam=2";
-var APK_URL="https://jonaki-bd.github.io/roktosetu/roktosetu-1.1.apk";
+var APK_URL="https://jonaki-bd.github.io/roktosetu/roktosetu-1.2.apk";
 function isIOSDevice(){
   return /iphone|ipad|ipod/i.test(navigator.userAgent||"")||
     (navigator.platform==="MacIntel"&&(navigator.maxTouchPoints||0)>1);
@@ -1074,7 +1072,7 @@ function appInstallCardHtml(){
 }
 function renderWaInstallCards(){
   var wa=waGroupCardHtml(), app=appInstallCardHtml();
-  ["waGroupHome","waGroupMore"].forEach(function(id){ var el=$(id); if(el) el.innerHTML=wa; });
+  ["waGroupHome"].forEach(function(id){ var el=$(id); if(el) el.innerHTML=wa; });
   ["appInstallHome","appInstallMore"].forEach(function(id){ var el=$(id); if(el) el.innerHTML=app; });
 }
 var toastTimer=null;
@@ -2374,8 +2372,8 @@ function renderFaq(){
 function renderAbout(){
   $("morePanel").innerHTML=panelShell("সংগঠন সম্পর্কে","",
     '<div class="card"><p style="margin-top:0"><b>ওসমানীনগর রক্তদাতা বন্ধু</b> (স্থাপিত ২০২৫) একটি স্বেচ্ছাসেবী সংগঠন — জরুরি মুহূর্তে রোগীর পরিবার ও প্রস্তুত রক্তদাতার মধ্যে দ্রুত যোগাযোগ ঘটানোই এর কাজ। রক্ত কেনাবেচা সম্পূর্ণ নিষিদ্ধ; এখানে সব সেবা ফ্রি।</p>'+
-    '<p class="muted">“তুচ্ছ নয় রক্তদান, বাঁচতে পারে একটি প্রাণ” — রক্ত সম্পূর্ণ ফ্রি। জরুরি সেবা: <a href="tel:999">৯৯৯</a></p></div>'+
-    waGroupCardHtml()+appInstallCardHtml());
+    '<p class="muted">রক্ত সম্পূর্ণ ফ্রি। জরুরি সেবা: <a href="tel:999">৯৯৯</a></p></div>'+
+    appInstallCardHtml());
   bindBack();
 }
 function renderFraud(){
@@ -3682,7 +3680,9 @@ function notifyCardHtml(prefix,slim){
       districtPickerHtml(prefix+"NotifyDistrict",{label:"আমার জেলা",value:district,placeholder:"জেলা লিখুন"})+'</div></div>'+
       '<button type="button" class="btn primary" id="'+prefix+'NotifyOn">'+icon("bell")+'নোটিফিকেশন চালু করুন</button>';
   }
-  h+='<p class="hint" style="margin:0">Push নোটিফিকেশন Chrome ব্রাউজারে ও অ্যাপ (PWA) install করলে সবচেয়ে ভালো কাজ করে।</p></div>';
+  h+='<p class="hint" style="margin:0">'+(isNativeApp()
+    ?"অ্যাপ বন্ধ থাকলেও নতুন জরুরি আবেদনের push notification ফোনে আসবে।"
+    :"Push নোটিফিকেশন অ্যাপ install করলে সবচেয়ে ভালো কাজ করে — অ্যাপ বন্ধ থাকলেও আসবে।")+'</p></div>';
   return h;
 }
 function bindNotifyCard(prefix){
@@ -3701,11 +3701,25 @@ function renderNotifyCards(){
     if(box){ box.innerHTML=notifyCardHtml(pair[1],pair[2]); bindNotifyCard(pair[1]); }
   });
 }
+/* Android অ্যাপের ভেতরে থাকলে Firebase push (অ্যাপ বন্ধ থাকলেও আসে);
+   ব্রাউজারে আগের OneSignal পথই চলবে। */
+function isNativeApp(){
+  return !!(window.RoktoSetuApp&&RoktoSetuApp.registerPush);
+}
+function registerAppPush(prefs){
+  if(!isNativeApp()) return false;
+  try{ RoktoSetuApp.registerPush(prefs.group||"",prefs.district||""); return true; }
+  catch(e){ return false; }
+}
 function enableNotifications(group,district,quiet){
   var p={enabled:true,group:group,district:district};
   saveNotifyPrefs(p);
   renderNotifyCards();
   startNotifyPolling();
+  if(registerAppPush(p)){
+    if(!quiet) toast("নোটিফিকেশন চালু হয়েছে — অ্যাপ বন্ধ থাকলেও alert আসবে ✓");
+    return;
+  }
   var permPromise=Promise.resolve("unsupported");
   if("Notification" in window&&Notification.permission==="default"){
     try{ permPromise=Notification.requestPermission(); }catch(e){}
@@ -3724,6 +3738,9 @@ function enableNotifications(group,district,quiet){
 function disableNotifications(){
   var p=notifyPrefs(); p.enabled=false; saveNotifyPrefs(p);
   stopNotifyPolling();
+  if(window.RoktoSetuApp&&RoktoSetuApp.unregisterPush){
+    try{ RoktoSetuApp.unregisterPush(); }catch(e){}
+  }
   renderNotifyCards();
   toast("নোটিফিকেশন বন্ধ করা হয়েছে");
   if(window.OneSignalDeferred){
@@ -4036,7 +4053,10 @@ renderWaInstallCards();
 renderReqChips();
 renderDonorChips();
 renderNotifyCards();
-if(notifyPrefs().enabled){ startNotifyPolling(); initOneSignal(notifyPrefs()); }
+if(notifyPrefs().enabled){
+  startNotifyPolling();
+  if(!registerAppPush(notifyPrefs())) initOneSignal(notifyPrefs());
+}
 loadStats();
 loadGroupAvailability();
 loadHomeRequests();
