@@ -43,7 +43,7 @@ function ensureSheets() {
       try { sh = ss.insertSheet(name); }
       catch (e) { sh = ss.getSheetByName(name); } // সমান্তরাল request-এ তৈরি হয়ে গেলে
     }
-    if (sh && sh.getDataRange().getValues().length === 0) sh.appendRow(HEADERS[name]);
+    if (sh && sh.getLastRow() === 0) sh.appendRow(HEADERS[name]);
   });
 }
 
