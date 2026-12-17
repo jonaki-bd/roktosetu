@@ -1,17 +1,38 @@
 /**
- * রক্তসেতু (RoktoSetu) — Backend: Google Apps Script (V8) + Google Spreadsheet
- * ==========================================================================
+ * রক্তসেতু (RoktoSetu) — Backend v4: Google Apps Script (V8) + Google Spreadsheet
+ * ==============================================================================
  * Deploy করার নিয়ম:
  *   1. একটি Google Spreadsheet খুলুন (নাম দিন যেমন "RoktoSetu DB")।
  *   2. Extensions → Apps Script → এই ফাইলের পুরো কোড paste করুন → Save।
  *   3. উপরের function তালিকা থেকে setup() বেছে Run করুন (প্রথমবার permission
  *      চাইলে Allow দিন)। এতে donors, requests, volunteers, reports tab তৈরি হবে।
- *      (setup না চালালেও প্রতিটি request-এ tab auto-create হয়।)
+ *      (setup না চালালেও প্রতিটি request-এ tab auto-create হয়; পুরনো sheet থাকলে
+ *      v4-এর নতুন column-গুলো header-এর শেষে auto যোগ হয়ে যায় — migration।)
  *   4. Deploy → New deployment → Web app → Execute as: Me,
  *      Who has access: Anyone → Deploy। পাওয়া Web App URL-টি frontend-এ বসান।
  *   5. কোড বদলালে Deploy → Manage deployments → Edit → New version দিতে হবে।
  *
- * Admin (sheet থেকে):
+ * Admin setup (deploy-এর পর একবারই):
+ *   - Admin password কোডে বা repo-তে কখনো লেখা হয় না। Deploy-এর পর frontend-এর
+ *     admin পেজ থেকে (অথবা POST action "setupAdmin" দিয়ে) একবার password বসান —
+ *     অন্তত ৮ অক্ষর। শুধু salt + SHA-256 hash PropertiesService-এ থাকে।
+ *   - একবার setup হয়ে গেলে setupAdmin আর কাজ করবে না; password বদলাতে
+ *     adminLogin করে adminChangePassword ব্যবহার করুন।
+ *   - Login-এ ১২ ঘণ্টার session token পাওয়া যায়; server-এ শুধু token-এর hash থাকে।
+ *
+ * PIN ব্যবস্থা (নিজের তথ্য):
+ *   - দাতা/অনুরোধকারী নিবন্ধনের সময় জন্ম তারিখ (dob) + ৪–৬ সংখ্যার PIN দিতে পারেন।
+ *     PIN কখনো plain text-এ রাখা হয় না — salt + SHA-256 hash sheet-এ থাকে,
+ *     কোনো API response-এ pin_hash/pin_salt যায় না (admin-এও না)।
+ *   - নাম + জন্ম তারিখ + PIN দিয়ে myLookup/myUpdateDonor/myUpdateRequest চলবে।
+ *   - পুরনো record (PIN ছাড়া) গোপন code দিয়ে myClaim করে PIN বসানো যায়।
+ *   - পুরনো গোপন code-এর পথ (fulfill/update/legacy update) আগের মতোই চলবে।
+ *   - ভুল PIN/password চেষ্টা ১৫ মিনিটে ৫ বার হলে সাময়িক lockout হয়।
+ *
+ * জেলা: canonical নাম ইংরেজি (Dhaka, Chattogram, …)। পুরনো বাংলা জেলা মান
+ * (ঢাকা, চট্টগ্রাম, …) input-এও চলবে, output-এ ইংরেজি হয়ে আসবে।
+ *
+ * Admin (sheet থেকে সরাসরিও করা যায়):
  *   - donors tab-এ status কলামে hidden লিখলে দাতা তালিকা থেকে লুকিয়ে যাবে,
  *     active লিখলে ফিরে আসবে। paused কলামে TRUE দিলে সাময়িক বিরতি।
  *   - requests tab-এ status: active / fulfilled / hidden।
@@ -21,16 +42,63 @@
 
 // ---------- ধ্রুবক ----------
 var GROUPS = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
-var DISTRICTS = ['ঢাকা','গাজীপুর','নারায়ণগঞ্জ','টাঙ্গাইল','কিশোরগঞ্জ','মানিকগঞ্জ','মুন্সীগঞ্জ','নরসিংদী','ফরিদপুর','গোপালগঞ্জ','মাদারীপুর','রাজবাড়ী','শরীয়তপুর','ময়মনসিংহ','জামালপুর','নেত্রকোণা','শেরপুর','চট্টগ্রাম','কক্সবাজার','কুমিল্লা','ব্রাহ্মণবাড়িয়া','চাঁদপুর','ফেনী','খাগড়াছড়ি','লক্ষ্মীপুর','নোয়াখালী','রাঙামাটি','বান্দরবান','রাজশাহী','বগুড়া','জয়পুরহাট','নওগাঁ','নাটোর','চাঁপাইনবাবগঞ্জ','পাবনা','সিরাজগঞ্জ','খুলনা','বাগেরহাট','চুয়াডাঙ্গা','যশোর','ঝিনাইদহ','কুষ্টিয়া','মাগুরা','মেহেরপুর','নড়াইল','সাতক্ষীরা','বরিশাল','বরগুনা','ভোলা','ঝালকাঠি','পটুয়াখালী','পিরোজপুর','সিলেট','হবিগঞ্জ','মৌলভীবাজার','সুনামগঞ্জ','রংপুর','দিনাজপুর','গাইবান্ধা','কুড়িগ্রাম','লালমনিরহাট','নীলফামারী','পঞ্চগড়','ঠাকুরগাঁও'];
+// কোন গ্রুপের রোগীকে কোন কোন গ্রুপের দাতা রক্ত দিতে পারেন
+var COMPATIBLE_DONORS = {
+  'A+': ['A+', 'A-', 'O+', 'O-'],
+  'A-': ['A-', 'O-'],
+  'B+': ['B+', 'B-', 'O+', 'O-'],
+  'B-': ['B-', 'O-'],
+  'AB+': ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'],
+  'AB-': ['A-', 'B-', 'AB-', 'O-'],
+  'O+': ['O+', 'O-'],
+  'O-': ['O-']
+};
+// canonical জেলা: ইংরেজি, A–Z (৬৪টি)
+var DISTRICTS = ['Bagerhat','Bandarban','Barguna','Barisal','Bhola','Bogra','Brahmanbaria','Chandpur','Chapainawabganj','Chattogram','Chuadanga',"Cox's Bazar",'Cumilla','Dhaka','Dinajpur','Faridpur','Feni','Gaibandha','Gazipur','Gopalganj','Habiganj','Jamalpur','Jashore','Jhalokati','Jhenaidah','Joypurhat','Khagrachhari','Khulna','Kishoreganj','Kurigram','Kushtia','Lakshmipur','Lalmonirhat','Madaripur','Magura','Manikganj','Meherpur','Moulvibazar','Munshiganj','Mymensingh','Naogaon','Narail','Narayanganj','Narsingdi','Natore','Netrokona','Nilphamari','Noakhali','Pabna','Panchagarh','Patuakhali','Pirojpur','Rajbari','Rajshahi','Rangamati','Rangpur','Satkhira','Shariatpur','Sherpur','Sirajganj','Sunamganj','Sylhet','Tangail','Thakurgaon'];
+// পুরনো (v3) বাংলা জেলা মান → canonical ইংরেজি
+var DISTRICT_BN_TO_EN = {
+  'ঢাকা': 'Dhaka', 'গাজীপুর': 'Gazipur', 'নারায়ণগঞ্জ': 'Narayanganj', 'টাঙ্গাইল': 'Tangail',
+  'কিশোরগঞ্জ': 'Kishoreganj', 'মানিকগঞ্জ': 'Manikganj', 'মুন্সীগঞ্জ': 'Munshiganj', 'নরসিংদী': 'Narsingdi',
+  'ফরিদপুর': 'Faridpur', 'গোপালগঞ্জ': 'Gopalganj', 'মাদারীপুর': 'Madaripur', 'রাজবাড়ী': 'Rajbari',
+  'শরীয়তপুর': 'Shariatpur', 'ময়মনসিংহ': 'Mymensingh', 'জামালপুর': 'Jamalpur', 'নেত্রকোণা': 'Netrokona',
+  'শেরপুর': 'Sherpur', 'চট্টগ্রাম': 'Chattogram', 'কক্সবাজার': "Cox's Bazar", 'কুমিল্লা': 'Cumilla',
+  'ব্রাহ্মণবাড়িয়া': 'Brahmanbaria', 'চাঁদপুর': 'Chandpur', 'ফেনী': 'Feni', 'খাগড়াছড়ি': 'Khagrachhari',
+  'লক্ষ্মীপুর': 'Lakshmipur', 'নোয়াখালী': 'Noakhali', 'রাঙামাটি': 'Rangamati', 'বান্দরবান': 'Bandarban',
+  'রাজশাহী': 'Rajshahi', 'বগুড়া': 'Bogra', 'জয়পুরহাট': 'Joypurhat', 'নওগাঁ': 'Naogaon',
+  'নাটোর': 'Natore', 'চাঁপাইনবাবগঞ্জ': 'Chapainawabganj', 'পাবনা': 'Pabna', 'সিরাজগঞ্জ': 'Sirajganj',
+  'খুলনা': 'Khulna', 'বাগেরহাট': 'Bagerhat', 'চুয়াডাঙ্গা': 'Chuadanga', 'যশোর': 'Jashore',
+  'ঝিনাইদহ': 'Jhenaidah', 'কুষ্টিয়া': 'Kushtia', 'মাগুরা': 'Magura', 'মেহেরপুর': 'Meherpur',
+  'নড়াইল': 'Narail', 'সাতক্ষীরা': 'Satkhira', 'বরিশাল': 'Barisal', 'বরগুনা': 'Barguna',
+  'ভোলা': 'Bhola', 'ঝালকাঠি': 'Jhalokati', 'পটুয়াখালী': 'Patuakhali', 'পিরোজপুর': 'Pirojpur',
+  'সিলেট': 'Sylhet', 'হবিগঞ্জ': 'Habiganj', 'মৌলভীবাজার': 'Moulvibazar', 'সুনামগঞ্জ': 'Sunamganj',
+  'রংপুর': 'Rangpur', 'দিনাজপুর': 'Dinajpur', 'গাইবান্ধা': 'Gaibandha', 'কুড়িগ্রাম': 'Kurigram',
+  'লালমনিরহাট': 'Lalmonirhat', 'নীলফামারী': 'Nilphamari', 'পঞ্চগড়': 'Panchagarh', 'ঠাকুরগাঁও': 'Thakurgaon'
+};
 var URGENCIES = ['critical', 'urgent', 'normal'];
 var GENDERS = ['male', 'female', 'na'];
 var BAD_WORDS = ['fuck', 'shit', 'bitch', 'bastard', 'মাদারচোদ', 'খানকি', 'চোদা', 'বেশ্যা', 'হারামজাদা'];
+// নতুন column সবসময় শেষে যোগ হয়, যাতে পুরনো sheet-এর ক্রম না ভাঙে
 var HEADERS = {
-  donors: ['id','created_at','name','group','district','area','phone','whatsapp','gender','birth_year','weight','last_donation','never_donated','phone_public','paused','status','code','report_count'],
-  requests: ['id','created_at','patient_name','hide_patient_name','problem','group','bags','hospital','district','area','needed_at','urgency','contact_name','phone','relation','note','status','code','report_count'],
-  volunteers: ['id','created_at','name','district','phone','interest','camp_interest','note','status'],
+  donors: ['id','created_at','name','group','district','area','phone','whatsapp','gender','birth_year','weight','last_donation','never_donated','phone_public','paused','status','code','report_count','dob','pin_hash','pin_salt','verified','updated_at'],
+  requests: ['id','created_at','patient_name','hide_patient_name','problem','group','bags','hospital','district','area','needed_at','urgency','contact_name','phone','relation','note','status','code','report_count','contact_dob','pin_hash','pin_salt','updated_at'],
+  volunteers: ['id','created_at','name','district','phone','interest','camp_interest','note','status','updated_at'],
   reports: ['id','created_at','type','target_id','reason']
 };
+var TEXT_COLS = ['phone', 'whatsapp', 'dob', 'contact_dob']; // text হিসেবে রাখা হয় (0/তারিখ বিকৃতি রোধে)
+var LOCKOUT_MSG = 'অনেকবার ভুল চেষ্টা হয়েছে। ১৫ মিনিট পরে আবার চেষ্টা করুন।';
+
+/** ইংরেজি (case-insensitive) বা বাংলা জেলা দিলে canonical ইংরেজি, নইলে null */
+function normalizeDistrict_(v) {
+  if (v === undefined || v === null) return null;
+  var s = String(v).replace(/\s+/g, ' ').trim();
+  if (!s) return null;
+  if (DISTRICT_BN_TO_EN[s]) return DISTRICT_BN_TO_EN[s];
+  var key = s.toLowerCase().replace(/[’‘]/g, "'");
+  for (var i = 0; i < DISTRICTS.length; i++) {
+    if (DISTRICTS[i].toLowerCase() === key) return DISTRICTS[i];
+  }
+  return null;
+}
 
 // ---------- Sheet সাহায্যকারী ----------
 function ss_() { return SpreadsheetApp.getActiveSpreadsheet(); }
@@ -43,7 +111,19 @@ function ensureSheets() {
       try { sh = ss.insertSheet(name); }
       catch (e) { sh = ss.getSheetByName(name); } // সমান্তরাল request-এ তৈরি হয়ে গেলে
     }
-    if (sh && sh.getLastRow() === 0) sh.appendRow(HEADERS[name]);
+    if (!sh) return;
+    if (sh.getLastRow() === 0) { sh.appendRow(HEADERS[name]); return; }
+    // migration: পুরনো sheet-এ অনুপস্থিত column header-এর শেষে যোগ করা
+    var lastCol = sh.getLastColumn ? sh.getLastColumn()
+      : ((sh.getDataRange().getValues()[0] || []).length);
+    if (!lastCol) { sh.getRange(1, 1, 1, HEADERS[name].length).setValues([HEADERS[name]]); return; }
+    var head = sh.getRange(1, 1, 1, lastCol).getValues()[0]
+      .map(function (h) { return String(h == null ? '' : h).trim(); });
+    while (head.length && !head[head.length - 1]) head.pop();
+    var missing = HEADERS[name].filter(function (h) { return head.indexOf(h) === -1; });
+    if (missing.length) {
+      sh.getRange(1, head.length + 1, 1, missing.length).setValues([missing]);
+    }
   });
 }
 
@@ -71,9 +151,9 @@ function appendObj_(name, obj) {
   sh.appendRow(HEADERS[name].map(function (h) {
     return obj[h] === undefined || obj[h] === null ? '' : obj[h];
   }));
-  // মোবাইল নম্বর যেন সংখ্যা হয়ে শুরুর 0 হারিয়ে না ফেলে — text হিসেবে আবার বসানো
+  // মোবাইল নম্বর/জন্ম তারিখ যেন সংখ্যা বা Date হয়ে বিকৃত না হয় — text হিসেবে আবার বসানো
   var row = sh.getLastRow();
-  ['phone', 'whatsapp'].forEach(function (h) {
+  TEXT_COLS.forEach(function (h) {
     var c = HEADERS[name].indexOf(h);
     if (c >= 0 && obj[h]) sh.getRange(row, c + 1).setNumberFormat('@').setValue(String(obj[h]));
   });
@@ -81,7 +161,10 @@ function appendObj_(name, obj) {
 
 function setCell_(name, row, col, value) {
   var c = HEADERS[name].indexOf(col);
-  if (c >= 0) ss_().getSheetByName(name).getRange(row, c + 1).setValue(value);
+  if (c < 0) return;
+  var range = ss_().getSheetByName(name).getRange(row, c + 1);
+  if (TEXT_COLS.indexOf(col) !== -1) range.setNumberFormat('@').setValue(value == null ? '' : String(value));
+  else range.setValue(value);
 }
 
 // ---------- সাধারণ সাহায্যকারী ----------
@@ -118,6 +201,35 @@ function parseDate_(v) {
 }
 function iso_(v) { var d = parseDate_(v); return d ? d.toISOString() : null; }
 
+/** যেকোনো সংরক্ষিত তারিখ মান থেকে 'YYYY-MM-DD' (local), না পারলে '' */
+function dateOnly_(v) {
+  if (!v) return '';
+  if (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v.trim())) return v.trim();
+  var d = parseDate_(v);
+  if (!d) return '';
+  var p = function (n) { return (n < 10 ? '0' : '') + n; };
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+}
+
+/** dob যাচাই: 'YYYY-MM-DD', আসল তারিখ, ভবিষ্যতের নয়; ঠিক থাকলে ঐ string, নইলে null */
+function validDob_(v) {
+  var s = String(v == null ? '' : v).trim();
+  var m = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return null;
+  var y = +m[1], mo = +m[2], da = +m[3];
+  var d = new Date(y, mo - 1, da);
+  if (d.getFullYear() !== y || d.getMonth() !== mo - 1 || d.getDate() !== da) return null;
+  if (y < 1900 || d > new Date()) return null;
+  return s;
+}
+function ageFromDob_(dob, now) {
+  var p = dob.split('-');
+  var age = now.getFullYear() - (+p[0]);
+  var m = now.getMonth() + 1, da = now.getDate();
+  if (m < +p[1] || (m === +p[1] && da < +p[2])) age--; // এ বছরের জন্মদিন এখনো আসেনি
+  return age;
+}
+
 function makeId_() {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 }
@@ -137,9 +249,52 @@ function checkText_(label, value, min, max) {
 }
 function checkGroupDistrict_(group, district) {
   if (GROUPS.indexOf(group) === -1) return 'সঠিক রক্তের গ্রুপ বেছে নিন।';
-  if (DISTRICTS.indexOf(district) === -1) return 'সঠিক জেলা বেছে নিন।';
+  if (!normalizeDistrict_(district)) return 'সঠিক জেলা বেছে নিন।';
   return null;
 }
+
+// ---------- PIN / hash / rate limit ----------
+function hashSecret_(salt, secret) {
+  var bytes = Utilities.computeDigest(
+    Utilities.DigestAlgorithm.SHA_256, String(salt) + ':' + String(secret), Utilities.Charset.UTF_8);
+  var hex = '';
+  for (var i = 0; i < bytes.length; i++) {
+    var b = bytes[i] & 0xff; // Apps Script signed byte দেয়
+    hex += (b < 16 ? '0' : '') + b.toString(16);
+  }
+  return hex;
+}
+function makeSalt_() {
+  var hex = '0123456789abcdef', s = '';
+  for (var i = 0; i < 16; i++) s += hex.charAt(Math.floor(Math.random() * 16));
+  return s;
+}
+function validPin_(pin) { return /^\d{4,6}$/.test(String(pin == null ? '' : pin)); }
+function pinGiven_(b) { return b.pin !== undefined && b.pin !== null && b.pin !== ''; }
+function pinMatches_(row, pin) {
+  return !!(row && row.pin_hash && row.pin_salt &&
+    pin !== undefined && pin !== null && pin !== '' &&
+    hashSecret_(String(row.pin_salt), String(pin)) === String(row.pin_hash));
+}
+
+function props_() { return PropertiesService.getScriptProperties(); }
+function rlKey_(scope, ident) { return 'rl_' + hashSecret_('ratelimit', scope + ':' + ident); }
+function rlRead_(key) {
+  var raw = props_().getProperty(key);
+  if (!raw) return null;
+  try {
+    var o = JSON.parse(raw);
+    if (!o || Date.now() - o.t >= 15 * 60000) { props_().deleteProperty(key); return null; }
+    return o;
+  } catch (e) { return null; }
+}
+function rlLocked_(key) { var o = rlRead_(key); return !!(o && o.n >= 5); }
+function rlFail_(key) {
+  var o = rlRead_(key) || { n: 0, t: Date.now() };
+  o.n++;
+  props_().setProperty(key, JSON.stringify(o));
+}
+function rlClear_(key) { props_().deleteProperty(key); }
 
 // ---------- Eligibility / মেয়াদ ----------
 function donorEligibility_(d, now) {
@@ -166,6 +321,7 @@ function doGet(e) {
     if (p.action === 'stats') return json_({ ok: true, stats: getStats_() });
     if (p.action === 'donors') return json_({ ok: true, donors: getDonors_(p) });
     if (p.action === 'requests') return json_({ ok: true, requests: getRequests_(p) });
+    if (p.action === 'areas') return json_({ ok: true, areas: getAreas_(p) });
     return json_(fail_('অজানা অনুরোধ।'));
   } catch (err) {
     return json_(fail_('সার্ভারে সমস্যা হয়েছে, আবার চেষ্টা করুন।'));
@@ -177,7 +333,10 @@ function getStats_() {
   var donors = readRows_('donors').filter(function (d) { return d.status === 'active'; });
   var requests = readRows_('requests');
   var districts = {};
-  donors.forEach(function (d) { if (d.district) districts[d.district] = true; });
+  donors.forEach(function (d) {
+    var c = normalizeDistrict_(d.district) || String(d.district || '').trim();
+    if (c) districts[c] = true; // বাংলা/ইংরেজি একই জেলা একবারই গোনা হয়
+  });
   return {
     totalDonors: donors.length,
     availableDonors: donors.filter(function (d) {
@@ -193,10 +352,15 @@ function getStats_() {
 
 function getDonors_(p) {
   var now = new Date();
+  var distFilter = p.district ? normalizeDistrict_(p.district) : null;
+  var compat = p.compatibleFor ? COMPATIBLE_DONORS[p.compatibleFor] : null;
   return readRows_('donors')
     .filter(function (d) { return d.status === 'active' && !truthy_(d.paused); })
     .filter(function (d) { return !p.group || d.group === p.group; })
-    .filter(function (d) { return !p.district || d.district === p.district; })
+    .filter(function (d) {
+      return !p.compatibleFor || (compat && compat.indexOf(d.group) !== -1);
+    })
+    .filter(function (d) { return !p.district || normalizeDistrict_(d.district) === distFilter; })
     .filter(function (d) {
       return !p.area || String(d.area || '').toLowerCase().indexOf(String(p.area).toLowerCase()) !== -1;
     })
@@ -205,9 +369,11 @@ function getDonors_(p) {
       var pub = truthy_(d.phone_public);
       return {
         id: String(d.id), name: String(d.name || ''), group: String(d.group || ''),
-        district: String(d.district || ''), area: String(d.area || ''),
+        district: normalizeDistrict_(d.district) || String(d.district || ''),
+        area: String(d.area || ''),
         available: el.available, daysUntilAvailable: el.daysUntilAvailable,
         lastDonation: iso_(d.last_donation),
+        verified: truthy_(d.verified),
         // privacy: phone_public false হলে নম্বর কখনো পাঠানো হয় না
         phone: pub ? (String(d.phone || '') || null) : null,
         whatsapp: pub ? (String(d.whatsapp || '') || null) : null,
@@ -223,10 +389,11 @@ function getDonors_(p) {
 function getRequests_(p) {
   var now = new Date();
   var rank = { critical: 0, urgent: 1, normal: 2 };
+  var distFilter = p.district ? normalizeDistrict_(p.district) : null;
   return readRows_('requests')
     .filter(function (r) { return r.status === 'active' && !requestExpired_(r, now); })
     .filter(function (r) { return !p.group || r.group === p.group; })
-    .filter(function (r) { return !p.district || r.district === p.district; })
+    .filter(function (r) { return !p.district || normalizeDistrict_(r.district) === distFilter; })
     .sort(function (a, b) {
       var d = (rank[a.urgency] !== undefined ? rank[a.urgency] : 2) -
               (rank[b.urgency] !== undefined ? rank[b.urgency] : 2);
@@ -239,13 +406,30 @@ function getRequests_(p) {
         patientName: truthy_(r.hide_patient_name) ? null : (String(r.patient_name || '') || null),
         problem: String(r.problem || ''), group: String(r.group || ''),
         bags: Number(r.bags) || 0, hospital: String(r.hospital || ''),
-        district: String(r.district || ''), area: String(r.area || ''),
+        district: normalizeDistrict_(r.district) || String(r.district || ''),
+        area: String(r.area || ''),
         neededAt: iso_(r.needed_at), urgency: String(r.urgency || 'normal'),
         contactName: String(r.contact_name || ''), phone: String(r.phone || ''),
         whatsapp: String(r.phone || '') || null, relation: String(r.relation || ''),
         note: String(r.note || ''), createdAt: iso_(r.created_at), status: String(r.status || '')
       };
     });
+}
+
+function getAreas_(p) {
+  var distFilter = p.district ? normalizeDistrict_(p.district) : null;
+  if (p.district && !distFilter) return [];
+  var seen = {}, areas = [];
+  readRows_('donors')
+    .filter(function (d) { return d.status === 'active'; })
+    .filter(function (d) { return !p.district || normalizeDistrict_(d.district) === distFilter; })
+    .forEach(function (d) {
+      var area = String(d.area || '').trim();
+      if (!area) return;
+      var key = area.toLowerCase();
+      if (!seen[key]) { seen[key] = true; areas.push(area); }
+    });
+  return areas.sort(function (a, b) { return a.localeCompare(b); });
 }
 
 // ---------- POST ----------
@@ -260,7 +444,13 @@ function doPost(e) {
     var handlers = {
       registerDonor: registerDonor_, createRequest: createRequest_,
       fulfillRequest: fulfillRequest_, report: report_,
-      joinVolunteer: joinVolunteer_, updateDonorAvailability: updateDonorAvailability_
+      joinVolunteer: joinVolunteer_, updateDonorAvailability: updateDonorAvailability_,
+      myLookup: myLookup_, myUpdateDonor: myUpdateDonor_,
+      myUpdateRequest: myUpdateRequest_, myClaim: myClaim_,
+      setupAdmin: setupAdmin_, adminLogin: adminLogin_,
+      adminChangePassword: adminChangePassword_, adminOverview: adminOverview_,
+      adminList: adminList_, adminUpdate: adminUpdate_,
+      adminDelete: adminDelete_, adminResetPin: adminResetPin_
     };
     if (!handlers[body.action]) return json_(fail_('অজানা অনুরোধ।'));
     return json_(handlers[body.action](body));
@@ -273,6 +463,7 @@ function doPost(e) {
 
 function registerDonor_(b) {
   var name = clean_(b.name, 60), area = clean_(b.area, 80);
+  var district = normalizeDistrict_(b.district);
   var err = checkText_('নাম', name, 2, 60) || checkText_('এলাকা', area, 0, 80) ||
             checkGroupDistrict_(b.group, b.district);
   if (err) return fail_(err);
@@ -286,12 +477,27 @@ function registerDonor_(b) {
     if (!whatsapp) return fail_('সঠিক WhatsApp নম্বর দিন।');
   }
   var gender = GENDERS.indexOf(b.gender) !== -1 ? b.gender : 'na';
-  var birthYear = b.birthYear ? parseInt(b.birthYear, 10) : '';
-  if (birthYear !== '') {
-    if (isNaN(birthYear)) return fail_('জন্ম সাল ঠিকমতো দিন।');
-    var age = new Date().getFullYear() - birthYear;
+  // dob থাকলে বয়স dob থেকে; না থাকলে পুরনো birthYear পথ (backward compat)
+  var dob = '', birthYear = '';
+  if (b.dob !== undefined && b.dob !== null && b.dob !== '') {
+    dob = validDob_(b.dob);
+    if (!dob) return fail_('জন্ম তারিখ ঠিকমতো দিন (YYYY-MM-DD)।');
+    var age = ageFromDob_(dob, new Date());
     if (age < 18) return fail_('রক্তদাতার বয়স অন্তত ১৮ হতে হবে');
     if (age > 70) return fail_('রক্তদাতার বয়স ৭০-এর বেশি হলে নিবন্ধন করা যাবে না।');
+    birthYear = +dob.slice(0, 4);
+  } else if (b.birthYear) {
+    birthYear = parseInt(b.birthYear, 10);
+    if (isNaN(birthYear)) return fail_('জন্ম সাল ঠিকমতো দিন।');
+    var ageByYear = new Date().getFullYear() - birthYear;
+    if (ageByYear < 18) return fail_('রক্তদাতার বয়স অন্তত ১৮ হতে হবে');
+    if (ageByYear > 70) return fail_('রক্তদাতার বয়স ৭০-এর বেশি হলে নিবন্ধন করা যাবে না।');
+  }
+  var pinSalt = '', pinHash = '';
+  if (pinGiven_(b)) {
+    if (!validPin_(b.pin)) return fail_('PIN ৪ থেকে ৬ সংখ্যার হতে হবে।');
+    pinSalt = makeSalt_();
+    pinHash = hashSecret_(pinSalt, String(b.pin));
   }
   var weight = b.weight ? Number(b.weight) : '';
   if (weight !== '' && (isNaN(weight) || weight < 25 || weight > 250)) return fail_('ওজন ঠিকমতো দিন।');
@@ -305,13 +511,14 @@ function registerDonor_(b) {
   });
   if (duplicate) return fail_('এই নম্বর ও গ্রুপে আপনি আগেই নিবন্ধিত। তথ্য আপডেট করতে আপনার গোপন কোড ব্যবহার করুন।');
 
-  var id = makeId_(), code = makeCode_();
+  var id = makeId_(), code = makeCode_(), nowIso = new Date().toISOString();
   appendObj_('donors', {
-    id: id, created_at: new Date().toISOString(), name: name, group: b.group,
-    district: b.district, area: area, phone: phone, whatsapp: whatsapp, gender: gender,
+    id: id, created_at: nowIso, name: name, group: b.group,
+    district: district, area: area, phone: phone, whatsapp: whatsapp, gender: gender,
     birth_year: birthYear, weight: weight, last_donation: last ? last.toISOString() : '',
     never_donated: never, phone_public: truthy_(b.phonePublic), paused: false,
-    status: 'active', code: code, report_count: 0
+    status: 'active', code: code, report_count: 0,
+    dob: dob, pin_hash: pinHash, pin_salt: pinSalt, verified: false, updated_at: nowIso
   });
   return { ok: true, id: id, code: code };
 }
@@ -321,6 +528,7 @@ function createRequest_(b) {
       hospital = clean_(b.hospital, 120), area = clean_(b.area, 80),
       contactName = clean_(b.contactName, 60), relation = clean_(b.relation, 60),
       note = clean_(b.note, 500);
+  var district = normalizeDistrict_(b.district);
   var err = checkText_('রোগীর নাম', patientName, 0, 60) || checkText_('সমস্যা', problem, 2, 500) ||
             checkText_('হাসপাতাল', hospital, 2, 120) || checkText_('এলাকা', area, 0, 80) ||
             checkText_('যোগাযোগের নাম', contactName, 2, 60) || checkText_('সম্পর্ক', relation, 0, 60) ||
@@ -335,6 +543,17 @@ function createRequest_(b) {
   if (!phone) return fail_('সঠিক মোবাইল নম্বর দিন (01 দিয়ে শুরু, ১১ সংখ্যা)।');
   var needed = parseDate_(b.neededAt);
   if (!needed) return fail_('কবে রক্ত লাগবে সেই তারিখ ঠিকমতো দিন।');
+  var contactDob = '';
+  if (b.contactDob !== undefined && b.contactDob !== null && b.contactDob !== '') {
+    contactDob = validDob_(b.contactDob);
+    if (!contactDob) return fail_('জন্ম তারিখ ঠিকমতো দিন (YYYY-MM-DD)।');
+  }
+  var pinSalt = '', pinHash = '';
+  if (pinGiven_(b)) {
+    if (!validPin_(b.pin)) return fail_('PIN ৪ থেকে ৬ সংখ্যার হতে হবে।');
+    pinSalt = makeSalt_();
+    pinHash = hashSecret_(pinSalt, String(b.pin));
+  }
 
   var hourAgo = Date.now() - 3600000;
   var recent = readRows_('requests').filter(function (r) {
@@ -343,13 +562,14 @@ function createRequest_(b) {
   }).length;
   if (recent >= 3) return fail_('এক ঘণ্টায় সর্বোচ্চ ৩টি অনুরোধ করা যাবে। কিছুক্ষণ পরে আবার চেষ্টা করুন।');
 
-  var id = makeId_(), code = makeCode_();
+  var id = makeId_(), code = makeCode_(), nowIso = new Date().toISOString();
   appendObj_('requests', {
-    id: id, created_at: new Date().toISOString(), patient_name: patientName,
+    id: id, created_at: nowIso, patient_name: patientName,
     hide_patient_name: truthy_(b.hidePatientName), problem: problem, group: b.group,
-    bags: bags, hospital: hospital, district: b.district, area: area,
+    bags: bags, hospital: hospital, district: district, area: area,
     needed_at: needed.toISOString(), urgency: urgency, contact_name: contactName,
-    phone: phone, relation: relation, note: note, status: 'active', code: code, report_count: 0
+    phone: phone, relation: relation, note: note, status: 'active', code: code, report_count: 0,
+    contact_dob: contactDob, pin_hash: pinHash, pin_salt: pinSalt, updated_at: nowIso
   });
   return { ok: true, id: id, code: code };
 }
@@ -362,19 +582,36 @@ function findById_(name, id) {
 function codeMatches_(row, code) {
   return row && String(row.code || '').trim().toUpperCase() === String(code || '').trim().toUpperCase() && !!code;
 }
+function normName_(v) {
+  return String(v || '').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+/** নাম + dob + PIN ঐ record-এর সঙ্গে মিলছে কিনা (donor: name/dob, request: contact_name/contact_dob) */
+function identityMatches_(row, type, name, dob, pin) {
+  if (!row || !normName_(name)) return false;
+  var rowName = type === 'request' ? row.contact_name : row.name;
+  var rowDob = dateOnly_(type === 'request' ? row.contact_dob : row.dob);
+  return normName_(rowName) === normName_(name) &&
+    !!rowDob && rowDob === String(dob || '').trim() &&
+    pinMatches_(row, pin);
+}
+/** legacy গোপন code অথবা নাম+dob+PIN — যেকোনো একটা মিললেই auth সফল */
+function authMatches_(row, type, b) {
+  return codeMatches_(row, b.code) || identityMatches_(row, type, b.name, b.dob, b.pin);
+}
 
 function fulfillRequest_(b) {
   var r = findById_('requests', b.id);
   if (!r) return fail_('অনুরোধটি পাওয়া যায়নি।');
-  if (!codeMatches_(r, b.code)) return fail_('গোপন কোড মিলছে না।');
+  if (!authMatches_(r, 'request', b)) return fail_('গোপন কোড মিলছে না।');
   if (r.status !== 'fulfilled') setCell_('requests', r._row, 'status', 'fulfilled');
+  setCell_('requests', r._row, 'updated_at', new Date().toISOString());
   return { ok: true };
 }
 
 function updateDonorAvailability_(b) {
   var d = findById_('donors', b.id);
   if (!d) return fail_('দাতার তথ্য পাওয়া যায়নি।');
-  if (!codeMatches_(d, b.code)) return fail_('গোপন কোড মিলছে না।');
+  if (!authMatches_(d, 'donor', b)) return fail_('গোপন কোড মিলছে না।');
   if (b.lastDonation !== undefined && b.lastDonation !== null && b.lastDonation !== '') {
     var last = parseDate_(b.lastDonation);
     if (!last) return fail_('শেষ রক্তদানের তারিখ ঠিকমতো দিন।');
@@ -385,6 +622,7 @@ function updateDonorAvailability_(b) {
   if (b.paused !== undefined && b.paused !== null) {
     setCell_('donors', d._row, 'paused', truthy_(b.paused));
   }
+  setCell_('donors', d._row, 'updated_at', new Date().toISOString());
   return { ok: true };
 }
 
@@ -409,14 +647,480 @@ function joinVolunteer_(b) {
   var err = checkText_('নাম', name, 2, 60) || checkText_('আগ্রহ', interest, 0, 200) ||
             checkText_('নোট', note, 0, 500);
   if (err) return fail_(err);
-  if (DISTRICTS.indexOf(b.district) === -1) return fail_('সঠিক জেলা বেছে নিন।');
+  var district = normalizeDistrict_(b.district);
+  if (!district) return fail_('সঠিক জেলা বেছে নিন।');
   var phone = normalizePhone_(b.phone);
   if (!phone) return fail_('সঠিক মোবাইল নম্বর দিন (01 দিয়ে শুরু, ১১ সংখ্যা)।');
-  var id = makeId_();
+  var id = makeId_(), nowIso = new Date().toISOString();
   appendObj_('volunteers', {
-    id: id, created_at: new Date().toISOString(), name: name, district: b.district,
+    id: id, created_at: nowIso, name: name, district: district,
     phone: phone, interest: interest, camp_interest: truthy_(b.campInterest),
-    note: note, status: 'active'
+    note: note, status: 'active', updated_at: nowIso
   });
   return { ok: true, id: id };
+}
+
+// ---------- নিজের তথ্য (নাম + dob + PIN) ----------
+/** নিজের পূর্ণ record — code/pin কখনো নয়, নিজের phoneসহ, district ইংরেজি */
+function donorRecord_(d) {
+  return {
+    id: String(d.id), name: String(d.name || ''), group: String(d.group || ''),
+    district: normalizeDistrict_(d.district) || String(d.district || ''),
+    area: String(d.area || ''), phone: String(d.phone || ''),
+    whatsapp: String(d.whatsapp || ''), gender: String(d.gender || 'na'),
+    dob: dateOnly_(d.dob) || null,
+    birthYear: d.birth_year ? Number(d.birth_year) : null,
+    weight: d.weight ? Number(d.weight) : null,
+    lastDonation: dateOnly_(d.last_donation) || null,
+    neverDonated: truthy_(d.never_donated), phonePublic: truthy_(d.phone_public),
+    paused: truthy_(d.paused), verified: truthy_(d.verified),
+    status: String(d.status || ''),
+    createdAt: iso_(d.created_at), updatedAt: iso_(d.updated_at)
+  };
+}
+function requestRecord_(r) {
+  return {
+    id: String(r.id), patientName: String(r.patient_name || ''),
+    hidePatientName: truthy_(r.hide_patient_name),
+    problem: String(r.problem || ''), group: String(r.group || ''),
+    bags: Number(r.bags) || 0, hospital: String(r.hospital || ''),
+    district: normalizeDistrict_(r.district) || String(r.district || ''),
+    area: String(r.area || ''), neededAt: dateOnly_(r.needed_at) || null,
+    urgency: String(r.urgency || 'normal'), contactName: String(r.contact_name || ''),
+    phone: String(r.phone || ''), relation: String(r.relation || ''),
+    note: String(r.note || ''), status: String(r.status || ''),
+    contactDob: dateOnly_(r.contact_dob) || null,
+    createdAt: iso_(r.created_at), updatedAt: iso_(r.updated_at)
+  };
+}
+function ownRecord_(type, row) {
+  return type === 'request' ? requestRecord_(row) : donorRecord_(row);
+}
+
+function myLookup_(b) {
+  if (b.type !== 'donor' && b.type !== 'request') return fail_('তথ্য মিলছে না।');
+  var tab = b.type === 'request' ? 'requests' : 'donors';
+  var key = rlKey_('myLookup', b.type + ':' + normName_(b.name) + ':' + String(b.dob || '').trim());
+  if (rlLocked_(key)) return fail_(LOCKOUT_MSG);
+  var matches = readRows_(tab).filter(function (row) {
+    return identityMatches_(row, b.type, b.name, b.dob, b.pin);
+  });
+  if (!matches.length) {
+    rlFail_(key);
+    // কোনটা ভুল তা বলা হয় না
+    return fail_('তথ্য মিলছে না। নাম, জন্ম তারিখ ও PIN যাচাই করে আবার চেষ্টা করুন।');
+  }
+  rlClear_(key);
+  var records = matches.map(function (row) { return ownRecord_(b.type, row); });
+  return { ok: true, type: b.type, record: records[0], records: records };
+}
+
+function myUpdateDonor_(b) {
+  var d = findById_('donors', b.id);
+  if (!d) return fail_('দাতার তথ্য পাওয়া যায়নি।');
+  if (!authMatches_(d, 'donor', b)) return fail_('তথ্য মিলছে না।');
+  var f = b.fields || {}, u = {};
+  if (f.name !== undefined) {
+    u.name = clean_(f.name, 60);
+    var e1 = checkText_('নাম', u.name, 2, 60); if (e1) return fail_(e1);
+  }
+  if (f.area !== undefined) {
+    u.area = clean_(f.area, 80);
+    var e2 = checkText_('এলাকা', u.area, 0, 80); if (e2) return fail_(e2);
+  }
+  if (f.district !== undefined) {
+    u.district = normalizeDistrict_(f.district);
+    if (!u.district) return fail_('সঠিক জেলা বেছে নিন।');
+  }
+  if (f.phone !== undefined) {
+    u.phone = normalizePhone_(f.phone);
+    if (!u.phone) return fail_('সঠিক মোবাইল নম্বর দিন (01 দিয়ে শুরু, ১১ সংখ্যা)।');
+  }
+  var finalPhone = u.phone !== undefined ? u.phone : String(d.phone || '');
+  if (f.whatsappSame !== undefined && truthy_(f.whatsappSame)) {
+    u.whatsapp = finalPhone;
+  } else if (f.whatsapp !== undefined) {
+    if (f.whatsapp === '' || f.whatsapp === null) u.whatsapp = '';
+    else {
+      u.whatsapp = normalizePhone_(f.whatsapp);
+      if (!u.whatsapp) return fail_('সঠিক WhatsApp নম্বর দিন।');
+    }
+  }
+  if (f.phonePublic !== undefined) u.phone_public = truthy_(f.phonePublic);
+  if (f.paused !== undefined) u.paused = truthy_(f.paused);
+  if (f.weight !== undefined) {
+    if (f.weight === '' || f.weight === null) u.weight = '';
+    else {
+      u.weight = Number(f.weight);
+      if (isNaN(u.weight) || u.weight < 25 || u.weight > 250) return fail_('ওজন ঠিকমতো দিন।');
+    }
+  }
+  if (f.gender !== undefined) {
+    if (GENDERS.indexOf(f.gender) === -1) return fail_('সঠিক লিঙ্গ বেছে নিন।');
+    u.gender = f.gender;
+  }
+  if (f.neverDonated !== undefined && truthy_(f.neverDonated)) {
+    u.never_donated = true;
+    u.last_donation = '';
+  } else {
+    if (f.neverDonated !== undefined) u.never_donated = false;
+    if (f.lastDonation !== undefined) {
+      if (f.lastDonation === '' || f.lastDonation === null) u.last_donation = '';
+      else {
+        var last = parseDate_(f.lastDonation);
+        if (!last) return fail_('শেষ রক্তদানের তারিখ ঠিকমতো দিন।');
+        if (last > new Date()) return fail_('শেষ রক্তদানের তারিখ ভবিষ্যতের হতে পারে না।');
+        u.last_donation = last.toISOString();
+        u.never_donated = false;
+      }
+    }
+  }
+  if (u.phone !== undefined && u.phone !== String(d.phone || '')) {
+    var duplicate = readRows_('donors').some(function (o) {
+      return String(o.id) !== String(d.id) && o.status === 'active' &&
+        String(o.phone) === u.phone && o.group === d.group;
+    });
+    if (duplicate) return fail_('এই নম্বর ও গ্রুপে আগেই একজন নিবন্ধিত আছেন।');
+  }
+  Object.keys(u).forEach(function (col) { setCell_('donors', d._row, col, u[col]); });
+  setCell_('donors', d._row, 'updated_at', new Date().toISOString());
+  return { ok: true, record: donorRecord_(findById_('donors', b.id)) };
+}
+
+function myUpdateRequest_(b) {
+  var r = findById_('requests', b.id);
+  if (!r) return fail_('অনুরোধটি পাওয়া যায়নি।');
+  if (!authMatches_(r, 'request', b)) return fail_('তথ্য মিলছে না।');
+  var f = b.fields || {}, u = {};
+  var textFields = [
+    ['problem', 'problem', 'সমস্যা', 2, 500], ['hospital', 'hospital', 'হাসপাতাল', 2, 120],
+    ['area', 'area', 'এলাকা', 0, 80], ['note', 'note', 'নোট', 0, 500],
+    ['patientName', 'patient_name', 'রোগীর নাম', 0, 60], ['relation', 'relation', 'সম্পর্ক', 0, 60]
+  ];
+  for (var i = 0; i < textFields.length; i++) {
+    var tf = textFields[i];
+    if (f[tf[0]] !== undefined) {
+      u[tf[1]] = clean_(f[tf[0]], tf[4]);
+      var te = checkText_(tf[2], u[tf[1]], tf[3], tf[4]);
+      if (te) return fail_(te);
+    }
+  }
+  if (f.bags !== undefined) {
+    u.bags = parseInt(f.bags, 10);
+    if (isNaN(u.bags) || u.bags < 1 || u.bags > 20) return fail_('ব্যাগের সংখ্যা ১ থেকে ২০-এর মধ্যে হতে হবে।');
+  }
+  if (f.district !== undefined) {
+    u.district = normalizeDistrict_(f.district);
+    if (!u.district) return fail_('সঠিক জেলা বেছে নিন।');
+  }
+  if (f.neededAt !== undefined) {
+    var needed = parseDate_(f.neededAt);
+    if (!needed) return fail_('কবে রক্ত লাগবে সেই তারিখ ঠিকমতো দিন।');
+    u.needed_at = needed.toISOString();
+  }
+  if (f.urgency !== undefined) {
+    if (URGENCIES.indexOf(f.urgency) === -1) return fail_('সঠিক জরুরিতা বেছে নিন।');
+    u.urgency = f.urgency;
+  }
+  if (f.phone !== undefined) {
+    u.phone = normalizePhone_(f.phone);
+    if (!u.phone) return fail_('সঠিক মোবাইল নম্বর দিন (01 দিয়ে শুরু, ১১ সংখ্যা)।');
+  }
+  if (f.hidePatientName !== undefined) u.hide_patient_name = truthy_(f.hidePatientName);
+  if (f.status !== undefined) {
+    if (f.status !== 'active' && f.status !== 'fulfilled') {
+      return fail_('status শুধু active বা fulfilled হতে পারে।');
+    }
+    u.status = f.status;
+  }
+  Object.keys(u).forEach(function (col) { setCell_('requests', r._row, col, u[col]); });
+  setCell_('requests', r._row, 'updated_at', new Date().toISOString());
+  return { ok: true, record: requestRecord_(findById_('requests', b.id)) };
+}
+
+function myClaim_(b) {
+  if (b.type !== 'donor' && b.type !== 'request') return fail_('তথ্য মিলছে না।');
+  var tab = b.type === 'request' ? 'requests' : 'donors';
+  var key = rlKey_('myClaim', b.type + ':' + String(b.id || ''));
+  if (rlLocked_(key)) return fail_(LOCKOUT_MSG);
+  var row = findById_(tab, b.id);
+  if (!row || !codeMatches_(row, b.code)) {
+    rlFail_(key);
+    return fail_('তথ্য মিলছে না। কোড যাচাই করে আবার চেষ্টা করুন।');
+  }
+  if (row.pin_hash) return fail_('PIN আগেই সেট করা আছে। PIN ভুলে গেলে admin-এর সঙ্গে যোগাযোগ করুন।');
+  var dob = validDob_(b.dob);
+  if (!dob) return fail_('জন্ম তারিখ ঠিকমতো দিন (YYYY-MM-DD)।');
+  if (!validPin_(b.pin)) return fail_('PIN ৪ থেকে ৬ সংখ্যার হতে হবে।');
+  var salt = makeSalt_();
+  setCell_(tab, row._row, b.type === 'request' ? 'contact_dob' : 'dob', dob);
+  if (b.type === 'donor') setCell_(tab, row._row, 'birth_year', +dob.slice(0, 4));
+  setCell_(tab, row._row, 'pin_salt', salt);
+  setCell_(tab, row._row, 'pin_hash', hashSecret_(salt, String(b.pin)));
+  setCell_(tab, row._row, 'updated_at', new Date().toISOString());
+  rlClear_(key);
+  return { ok: true, type: b.type, record: ownRecord_(b.type, findById_(tab, b.id)) };
+}
+
+// ---------- Admin ----------
+// password/token কখনো plain text-এ থাকে না: PropertiesService-এ শুধু salt+hash,
+// session-এর শুধু hash + মেয়াদ।
+function adminSessions_() {
+  var raw = props_().getProperty('admin_sessions');
+  var arr = [];
+  try { arr = raw ? JSON.parse(raw) : []; } catch (e) { arr = []; }
+  if (!Array.isArray(arr)) arr = [];
+  var now = Date.now();
+  return arr.filter(function (s) { return s && s.h && s.exp > now; }); // মেয়াদ পেরোনো পরিষ্কার
+}
+function saveAdminSessions_(arr) {
+  props_().setProperty('admin_sessions', JSON.stringify(arr.slice(-20)));
+}
+function adminAuth_(token) {
+  if (!token) return false;
+  var h = hashSecret_('admin-session', String(token));
+  var sessions = adminSessions_();
+  saveAdminSessions_(sessions); // পরিষ্কার করা তালিকা ফেরত রাখা
+  return sessions.some(function (s) { return s.h === h; });
+}
+function makeToken_() {
+  try {
+    if (Utilities.getUuid) {
+      return (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '');
+    }
+  } catch (e) { /* নিচের fallback */ }
+  return makeSalt_() + makeSalt_() + makeSalt_() + makeSalt_();
+}
+
+function setupAdmin_(b) {
+  if (props_().getProperty('admin_hash')) return fail_('Admin আগেই setup করা আছে।');
+  var password = String(b.password || '');
+  if (password.length < 8) return fail_('Admin password অন্তত ৮ অক্ষরের হতে হবে।');
+  var salt = makeSalt_();
+  props_().setProperty('admin_salt', salt);
+  props_().setProperty('admin_hash', hashSecret_(salt, password));
+  return { ok: true };
+}
+
+function adminLogin_(b) {
+  var salt = props_().getProperty('admin_salt');
+  var hash = props_().getProperty('admin_hash');
+  if (!hash || !salt) return fail_('Admin এখনো setup করা হয়নি।');
+  var key = rlKey_('adminLogin', 'admin');
+  if (rlLocked_(key)) return fail_(LOCKOUT_MSG);
+  if (hashSecret_(salt, String(b.password || '')) !== hash) {
+    rlFail_(key);
+    return fail_('Password মিলছে না।');
+  }
+  rlClear_(key);
+  var token = makeToken_();
+  var exp = Date.now() + 12 * 3600000; // ১২ ঘণ্টা
+  var sessions = adminSessions_();
+  sessions.push({ h: hashSecret_('admin-session', token), exp: exp });
+  saveAdminSessions_(sessions);
+  return { ok: true, token: token, expiresAt: new Date(exp).toISOString() };
+}
+
+function adminChangePassword_(b) {
+  if (!adminAuth_(b.token)) return fail_('Admin session মেয়াদ শেষ বা ভুল। আবার login করুন।');
+  var salt = props_().getProperty('admin_salt');
+  var hash = props_().getProperty('admin_hash');
+  if (!hash || hashSecret_(salt, String(b.oldPassword || '')) !== hash) {
+    return fail_('বর্তমান password মিলছে না।');
+  }
+  var newPassword = String(b.newPassword || '');
+  if (newPassword.length < 8) return fail_('Admin password অন্তত ৮ অক্ষরের হতে হবে।');
+  var newSalt = makeSalt_();
+  props_().setProperty('admin_salt', newSalt);
+  props_().setProperty('admin_hash', hashSecret_(newSalt, newPassword));
+  // বর্তমান session রেখে বাকি সব session বাতিল
+  var h = hashSecret_('admin-session', String(b.token));
+  saveAdminSessions_(adminSessions_().filter(function (s) { return s.h === h; }));
+  return { ok: true };
+}
+
+var BOOL_COLS = ['phone_public', 'paused', 'never_donated', 'verified', 'hide_patient_name', 'camp_interest'];
+/** admin-এর জন্য পুরো row: সব column, district ইংরেজি, pin_hash/pin_salt বাদ, codeসহ */
+function adminRow_(tab, row) {
+  var obj = {};
+  HEADERS[tab].forEach(function (h) {
+    if (h === 'pin_hash' || h === 'pin_salt') return;
+    var v = row[h] === undefined ? '' : row[h];
+    if (v instanceof Date) {
+      v = (h === 'dob' || h === 'contact_dob') ? dateOnly_(v) : v.toISOString();
+    }
+    if (h === 'district') v = normalizeDistrict_(v) || String(v || '');
+    if (BOOL_COLS.indexOf(h) !== -1) v = truthy_(v);
+    obj[h] = v;
+  });
+  return obj;
+}
+
+function adminOverview_(b) {
+  if (!adminAuth_(b.token)) return fail_('Admin session মেয়াদ শেষ বা ভুল। আবার login করুন।');
+  var donors = readRows_('donors'), requests = readRows_('requests');
+  var volunteers = readRows_('volunteers'), reports = readRows_('reports');
+  function dupPhones(rows, kind) {
+    var counts = {};
+    rows.forEach(function (r) {
+      var p = String(r.phone || '').trim();
+      if (p) counts[p] = (counts[p] || 0) + 1;
+    });
+    return Object.keys(counts)
+      .filter(function (p) { return counts[p] > 1; })
+      .map(function (p) { return { phone: p, count: counts[p], kind: kind }; });
+  }
+  var duplicates = dupPhones(donors, 'donor').concat(dupPhones(requests, 'request'))
+    .sort(function (a, b2) { return b2.count - a.count || a.phone.localeCompare(b2.phone); });
+  return {
+    ok: true,
+    counts: {
+      donors: {
+        total: donors.length,
+        active: donors.filter(function (d) { return d.status === 'active'; }).length,
+        hidden: donors.filter(function (d) { return d.status === 'hidden'; }).length,
+        paused: donors.filter(function (d) { return d.status === 'active' && truthy_(d.paused); }).length
+      },
+      requests: {
+        total: requests.length,
+        active: requests.filter(function (r) { return r.status === 'active'; }).length,
+        fulfilled: requests.filter(function (r) { return r.status === 'fulfilled'; }).length,
+        hidden: requests.filter(function (r) { return r.status === 'hidden'; }).length
+      },
+      volunteers: volunteers.length,
+      reports: reports.length
+    },
+    duplicates: duplicates,
+    recentReports: reports.slice(-20).reverse().map(function (r) { return adminRow_('reports', r); })
+  };
+}
+
+function adminList_(b) {
+  if (!adminAuth_(b.token)) return fail_('Admin session মেয়াদ শেষ বা ভুল। আবার login করুন।');
+  if (!HEADERS[b.tab]) return fail_('ভুল tab।');
+  return {
+    ok: true,
+    rows: readRows_(b.tab).map(function (row) { return adminRow_(b.tab, row); })
+  };
+}
+
+var ADMIN_FIELDS = {
+  donors: ['name','group','district','area','phone','whatsapp','gender','dob','weight','last_donation','never_donated','phone_public','paused','status','verified'],
+  requests: ['patient_name','hide_patient_name','problem','group','bags','hospital','district','area','needed_at','urgency','contact_name','phone','relation','note','status'],
+  volunteers: ['name','district','phone','interest','camp_interest','note','status'],
+  reports: ['reason']
+};
+var ADMIN_STATUS = {
+  donors: ['active', 'hidden'],
+  requests: ['active', 'fulfilled', 'hidden'],
+  volunteers: ['active', 'hidden'],
+  reports: []
+};
+var ADMIN_TEXT = {
+  name: ['নাম', 2, 60], area: ['এলাকা', 0, 80], patient_name: ['রোগীর নাম', 0, 60],
+  problem: ['সমস্যা', 2, 500], hospital: ['হাসপাতাল', 2, 120], contact_name: ['যোগাযোগের নাম', 2, 60],
+  relation: ['সম্পর্ক', 0, 60], note: ['নোট', 0, 500], interest: ['আগ্রহ', 0, 200], reason: ['কারণ', 0, 500]
+};
+
+function adminUpdate_(b) {
+  if (!adminAuth_(b.token)) return fail_('Admin session মেয়াদ শেষ বা ভুল। আবার login করুন।');
+  if (!HEADERS[b.tab]) return fail_('ভুল tab।');
+  var row = findById_(b.tab, b.id);
+  if (!row) return fail_('তথ্যটি পাওয়া যায়নি।');
+  var f = b.fields || {}, u = {};
+  var allowed = ADMIN_FIELDS[b.tab];
+  for (var i = 0; i < allowed.length; i++) {
+    var col = allowed[i];
+    if (f[col] === undefined) continue;
+    var v = f[col];
+    if (col === 'group') {
+      if (GROUPS.indexOf(v) === -1) return fail_('সঠিক রক্তের গ্রুপ বেছে নিন।');
+      u[col] = v;
+    } else if (col === 'district') {
+      u[col] = normalizeDistrict_(v);
+      if (!u[col]) return fail_('সঠিক জেলা বেছে নিন।');
+    } else if (col === 'phone' || col === 'whatsapp') {
+      if (col === 'whatsapp' && (v === '' || v === null)) u[col] = '';
+      else {
+        u[col] = normalizePhone_(v);
+        if (!u[col]) return fail_('সঠিক মোবাইল নম্বর দিন (01 দিয়ে শুরু, ১১ সংখ্যা)।');
+      }
+    } else if (col === 'dob') {
+      if (v === '' || v === null) u[col] = '';
+      else {
+        u[col] = validDob_(v);
+        if (!u[col]) return fail_('জন্ম তারিখ ঠিকমতো দিন (YYYY-MM-DD)।');
+        u.birth_year = +u[col].slice(0, 4);
+      }
+    } else if (col === 'gender') {
+      if (GENDERS.indexOf(v) === -1) return fail_('সঠিক লিঙ্গ বেছে নিন।');
+      u[col] = v;
+    } else if (col === 'weight') {
+      if (v === '' || v === null) u[col] = '';
+      else {
+        u[col] = Number(v);
+        if (isNaN(u[col]) || u[col] < 25 || u[col] > 250) return fail_('ওজন ঠিকমতো দিন।');
+      }
+    } else if (col === 'bags') {
+      u[col] = parseInt(v, 10);
+      if (isNaN(u[col]) || u[col] < 1 || u[col] > 20) return fail_('ব্যাগের সংখ্যা ১ থেকে ২০-এর মধ্যে হতে হবে।');
+    } else if (col === 'urgency') {
+      if (URGENCIES.indexOf(v) === -1) return fail_('সঠিক জরুরিতা বেছে নিন।');
+      u[col] = v;
+    } else if (col === 'status') {
+      if (ADMIN_STATUS[b.tab].indexOf(v) === -1) return fail_('সঠিক status বেছে নিন।');
+      u[col] = v;
+    } else if (col === 'last_donation' || col === 'needed_at') {
+      if (v === '' || v === null) u[col] = '';
+      else {
+        var dt = parseDate_(v);
+        if (!dt) return fail_('তারিখ ঠিকমতো দিন।');
+        u[col] = dt.toISOString();
+      }
+    } else if (BOOL_COLS.indexOf(col) !== -1) {
+      u[col] = truthy_(v);
+    } else if (ADMIN_TEXT[col]) {
+      var spec = ADMIN_TEXT[col];
+      u[col] = clean_(v, spec[2]);
+      var te = checkText_(spec[0], u[col], spec[1], spec[2]);
+      if (te) return fail_(te);
+    } else {
+      u[col] = v;
+    }
+  }
+  Object.keys(u).forEach(function (col) { setCell_(b.tab, row._row, col, u[col]); });
+  if (HEADERS[b.tab].indexOf('updated_at') !== -1) {
+    setCell_(b.tab, row._row, 'updated_at', new Date().toISOString());
+  }
+  return { ok: true, row: adminRow_(b.tab, findById_(b.tab, b.id)) };
+}
+
+function adminDelete_(b) {
+  if (!adminAuth_(b.token)) return fail_('Admin session মেয়াদ শেষ বা ভুল। আবার login করুন।');
+  if (!HEADERS[b.tab]) return fail_('ভুল tab।');
+  var row = findById_(b.tab, b.id);
+  if (!row) return fail_('তথ্যটি পাওয়া যায়নি।');
+  ss_().getSheetByName(b.tab).deleteRow(row._row);
+  return { ok: true };
+}
+
+function adminResetPin_(b) {
+  if (!adminAuth_(b.token)) return fail_('Admin session মেয়াদ শেষ বা ভুল। আবার login করুন।');
+  if (b.type !== 'donor' && b.type !== 'request') return fail_('ভুল ধরন।');
+  var tab = b.type === 'request' ? 'requests' : 'donors';
+  var row = findById_(tab, b.id);
+  if (!row) return fail_('তথ্যটি পাওয়া যায়নি।');
+  if (b.newPin !== undefined && b.newPin !== null && b.newPin !== '') {
+    if (!validPin_(b.newPin)) return fail_('PIN ৪ থেকে ৬ সংখ্যার হতে হবে।');
+    var salt = makeSalt_();
+    setCell_(tab, row._row, 'pin_salt', salt);
+    setCell_(tab, row._row, 'pin_hash', hashSecret_(salt, String(b.newPin)));
+  } else {
+    // PIN মুছে দেওয়া — user পুরনো code দিয়ে আবার myClaim করতে পারবেন
+    setCell_(tab, row._row, 'pin_salt', '');
+    setCell_(tab, row._row, 'pin_hash', '');
+  }
+  setCell_(tab, row._row, 'updated_at', new Date().toISOString());
+  rlClear_(rlKey_('myClaim', b.type + ':' + String(b.id || '')));
+  return { ok: true };
 }
