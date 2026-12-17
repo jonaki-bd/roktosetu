@@ -67,6 +67,11 @@
  *     trash-এ। একবার setupBackupTrigger() চালালে প্রতিদিনের trigger বসবে
  *     (Drive permission চাইলে Allow দিন)।
  *
+ * v8 — super admin দাতা merge:
+ *   - adminExportDonors (admin token): সব দাতার পূর্ণ তথ্য, pin_hash/pin_salt ও
+ *     গোপন code ছাড়া। adminImportDonors {donors:[...]}: একই ফোন+গ্রুপ থাকলে
+ *     skip, নতুন id+গোপন code, PIN থাকে না; যোগ/skip/ভুল সংখ্যা ফেরত।
+ *
  * Admin (sheet থেকে সরাসরিও করা যায়):
  *   - donors tab-এ status কলামে hidden লিখলে দাতা তালিকা থেকে লুকিয়ে যাবে,
  *     active লিখলে ফিরে আসবে। paused কলামে TRUE দিলে সাময়িক বিরতি।
@@ -528,6 +533,7 @@ function doPost(e) {
       adminChangePassword: adminChangePassword_, adminOverview: adminOverview_,
       adminList: adminList_, adminUpdate: adminUpdate_,
       adminDelete: adminDelete_, adminResetPin: adminResetPin_, adminLogs: adminLogs_,
+      adminExportDonors: adminExportDonors_, adminImportDonors: adminImportDonors_,
       adminPushSetup: adminPushSetup_, adminPushStatus: adminPushStatus_,
       adminPushTest: adminPushTest_,
       registerFcmToken: registerFcmToken_, deleteFcmToken: deleteFcmToken_,
@@ -1248,6 +1254,89 @@ function adminOverview_(b) {
     recentReports: reports.slice(-20).reverse().map(function (r) { return adminRow_('reports', r); }),
     recentLogs: recentAdminLogs_(20)
   };
+}
+
+
+// ---------- Super admin দাতা merge (export/import) ----------
+// দুই সংগঠনের সাইটের মধ্যে দাতা কপি করার জন্য। দুটো action-ই admin token
+// ছাড়া চলবে না। Export-এ pin_hash/pin_salt আর গোপন code কখনো যাবে না;
+// import-এ নতুন id + নতুন গোপন code তৈরি হয় (code ফেরত দেওয়া হয় না),
+// PIN থাকে না — দাতা পরে admin-এর মাধ্যমে বা নতুন নিবন্ধনে ঠিক করবেন।
+var DONOR_EXPORT_FIELDS = ['name','group','district','area','phone','whatsapp','gender',
+  'birth_year','weight','last_donation','never_donated','phone_public','paused','status',
+  'dob','verified','notify_enabled','notify_group','notify_district',
+  'last_confirmed_at','contact_time','created_at'];
+
+function adminExportDonors_(b) {
+  if (!adminAuth_(b.token)) return fail_('Admin session মেয়াদ শেষ বা ভুল। আবার login করুন।');
+  var donors = readRows_('donors').map(function (row) {
+    var full = adminRow_('donors', row);
+    var out = {};
+    DONOR_EXPORT_FIELDS.forEach(function (h) { out[h] = full[h] === undefined ? '' : full[h]; });
+    return out;
+  });
+  logAdmin_('adminExportDonors', 'donors', '', 'Super admin merge: ' + donors.length + ' জন দাতা export');
+  return { ok: true, count: donors.length, donors: donors };
+}
+
+function adminImportDonors_(b) {
+  if (!adminAuth_(b.token)) return fail_('Admin session মেয়াদ শেষ বা ভুল। আবার login করুন।');
+  if (!Array.isArray(b.donors)) return fail_('donors তালিকা দিন।');
+  if (b.donors.length > 2000) return fail_('একবারে সর্বোচ্চ ২০০০ জন দাতা import করা যাবে।');
+  var existing = {};
+  readRows_('donors').forEach(function (d) {
+    var p = normalizePhone_(d.phone);
+    if (p && d.group) existing[p + '|' + d.group] = true;
+  });
+  var added = 0, skipped = 0, invalid = 0;
+  var nowIso = new Date().toISOString();
+  b.donors.forEach(function (src) {
+    if (!src || typeof src !== 'object') { invalid++; return; }
+    var name = clean_(src.name, 60), area = clean_(src.area, 80);
+    var district = normalizeDistrict_(src.district);
+    var phone = normalizePhone_(src.phone);
+    if (name.length < 2 || hasBadWord_(name) || !district ||
+        GROUPS.indexOf(src.group) === -1 || !phone) { invalid++; return; }
+    var key = phone + '|' + src.group;
+    if (existing[key]) { skipped++; return; }
+    var whatsapp = src.whatsapp ? (normalizePhone_(src.whatsapp) || '') : '';
+    var dob = src.dob ? (validDob_(dateOnly_(src.dob)) || '') : '';
+    var birthYear = dob ? +dob.slice(0, 4)
+      : (parseInt(src.birth_year, 10) || '');
+    if (birthYear !== '' && (birthYear < 1900 || birthYear > new Date().getFullYear())) birthYear = '';
+    var weight = src.weight ? Number(src.weight) : '';
+    if (weight !== '' && (isNaN(weight) || weight < 25 || weight > 250)) weight = '';
+    var never = truthy_(src.never_donated);
+    var last = never ? null : parseDate_(src.last_donation);
+    if (last && last > new Date()) last = null;
+    var contactTime = CONTACT_TIMES.indexOf(src.contact_time) !== -1 ? src.contact_time : 'anytime';
+    var notifyGroup = GROUPS.indexOf(src.notify_group) !== -1 ? src.notify_group : src.group;
+    var notifyDistrict = normalizeDistrict_(src.notify_district) || district;
+    var created = parseDate_(src.created_at);
+    var confirmed = parseDate_(src.last_confirmed_at);
+    appendObj_('donors', {
+      id: makeId_(), created_at: created ? created.toISOString() : nowIso,
+      name: name, group: src.group, district: district, area: area,
+      phone: phone, whatsapp: whatsapp,
+      gender: GENDERS.indexOf(src.gender) !== -1 ? src.gender : 'na',
+      birth_year: birthYear, weight: weight,
+      last_donation: last ? last.toISOString() : '', never_donated: never,
+      phone_public: truthy_(src.phone_public), paused: truthy_(src.paused),
+      status: src.status === 'hidden' ? 'hidden' : 'active',
+      code: makeCode_(), report_count: 0,
+      dob: dob, pin_hash: '', pin_salt: '', verified: truthy_(src.verified),
+      updated_at: nowIso,
+      notify_enabled: truthy_(src.notify_enabled),
+      notify_group: notifyGroup, notify_district: notifyDistrict,
+      last_confirmed_at: confirmed ? confirmed.toISOString() : '',
+      contact_time: contactTime
+    });
+    existing[key] = true;
+    added++;
+  });
+  logAdmin_('adminImportDonors', 'donors', '',
+    'Super admin merge import: যোগ ' + added + ', duplicate skip ' + skipped + ', ভুল ' + invalid);
+  return { ok: true, added: added, skipped: skipped, invalid: invalid, total: b.donors.length };
 }
 
 function adminList_(b) {

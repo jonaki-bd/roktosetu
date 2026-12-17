@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Super Admin — দুই সংগঠন একসাথে</title>
+<style>
+:root{
+  --red:#B30D28;--red-soft:#FDF0F2;--bg:#FFFBF9;--surface:#FFFFFF;--surface2:#F7F3F1;
+  --text:#1A1D26;--muted:#5C6270;--border:#ECE7E4;
+  --green:#137333;--green-bg:#E7F4EC;--amber:#8A5A00;--amber-bg:#FBF0D9;
+  --shadow:0 1px 2px rgba(26,29,38,.04),0 4px 16px rgba(26,29,38,.05);
+}
+@media (prefers-color-scheme:dark){
+  :root{--red:#FF6B7A;--red-soft:#252A36;--bg:#12141A;--surface:#1A1D26;--surface2:#1E212B;
+    --text:#F2F3F7;--muted:#9BA1B0;--border:#262A36;
+    --green:#6FCF8B;--green-bg:#16281C;--amber:#E8C476;--amber-bg:#2A2415}
+}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--text);font-size:15px;line-height:1.65;
+  font-family:"Noto Sans Bengali","Hind Siliguri","SolaimanLipi",system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif}
+.wrap{max-width:880px;margin:0 auto;padding:20px 16px 48px}
+h1{font-size:24px;line-height:1.35;margin:0;font-weight:800}
+h2{font-size:18px;margin:0 0 4px;font-weight:800}
+.lead{color:var(--muted);margin:6px 0 0}
+.muted{color:var(--muted)} .small{font-size:13px}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:16px;
+  padding:18px;margin-top:16px;box-shadow:var(--shadow)}
+.grid{display:grid;grid-template-columns:1fr;gap:16px}
+@media(min-width:640px){.grid{grid-template-columns:1fr 1fr}}
+.stats{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}
+.stat{background:var(--surface2);border-radius:12px;padding:10px 12px}
+.stat b{font-size:22px;display:block;line-height:1.3}
+.stat span{color:var(--muted);font-size:13px}
+.field{margin-top:12px}
+label{display:block;font-weight:700;margin-bottom:5px}
+input[type=password]{width:100%;font:inherit;padding:11px 12px;border:1px solid var(--border);
+  border-radius:12px;background:var(--surface);color:var(--text)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;font:inherit;font-weight:700;
+  padding:11px 18px;border-radius:12px;border:1px solid var(--border);background:var(--surface);
+  color:var(--text);cursor:pointer;text-decoration:none;min-height:46px}
+.btn.primary{background:var(--red);border-color:var(--red);color:#fff}
+.btn.ghost{background:transparent}
+.btn:disabled{opacity:.55;cursor:wait}
+.btn.block{width:100%;margin-top:14px}
+.row{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}
+.row .btn{flex:1 1 200px}
+.result{border-radius:12px;padding:12px 14px;margin-top:14px}
+.result.ok{background:var(--green-bg);color:var(--green)}
+.result.warn{background:var(--amber-bg);color:var(--amber)}
+.result.error{background:var(--red-soft);color:var(--red)}
+.badge{display:inline-block;padding:2px 10px;border-radius:999px;font-size:12.5px;font-weight:700;
+  background:var(--surface2);color:var(--muted)}
+.badge.on{background:var(--green-bg);color:var(--green)}
+a{color:var(--red);font-weight:600}
+:focus-visible{outline:2px solid var(--red);outline-offset:2px;border-radius:8px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Super Admin</h1>
+  <p class="lead">দুই সংগঠনের ওয়েবসাইট এক জায়গা থেকে পরিচালনা — এই পেজের লিংক কোথাও প্রকাশিত নয়, শুধু আপনার জন্য।</p>
+
+  <div id="loginBox"></div>
+  <div id="dashBox" hidden>
+    <div class="grid" id="siteCards"></div>
+
+    <div class="card">
+      <h2>দাতা merge (কপি)</h2>
+      <p class="lead small">এক সাইটের সব দাতা অন্য সাইটে কপি হবে। মূল সাইটের তথ্য মুছবে না।
+        একই ফোন নম্বর + রক্তের গ্রুপ অন্য সাইটে আগেই থাকলে তিনি skip হবেন (duplicate হবে না)।
+        কপি হওয়া দাতার PIN থাকবে না — পরে admin-এর মাধ্যমে বা নতুন নিবন্ধনে ঠিক করতে হবে।</p>
+      <div class="row">
+        <button class="btn" type="button" data-merge="main-to-torun">ওসমানীনগর → তরুণ-এ দাতা কপি</button>
+        <button class="btn" type="button" data-merge="torun-to-main">তরুণ → ওসমানীনগর-এ দাতা কপি</button>
+      </div>
+      <div id="mergeBox"></div>
+    </div>
+
+    <div class="row">
+      <button class="btn ghost" type="button" id="refreshBtn">আবার লোড করুন</button>
+      <button class="btn ghost" type="button" id="logoutBtn">Logout (দুই সাইট থেকেই)</button>
+    </div>
+  </div>
+</div>
+
+<script>
+"use strict";
+/* ============================================================
+   Super Admin config — parent এখানে URL বসাবেন/বদলাবেন।
+   torun.api: নতুন সাইটের Apps Script Web App URL (deploy-এর পর)।
+   torun.site: নতুন সাইটের ঠিকানা (admin panel লিংকের জন্য)।
+   ============================================================ */
+var SITES = {
+  main: {
+    key: "main",
+    name: "ওসমানীনগর রক্তদাতা বন্ধু",
+    api: "https://script.google.com/macros/s/AKfycbzvHCLK2mnSCdpqlL9N9P0u5h32DXFX4ZdSv85e9U4o0PGG8PuGwVAdX_NW3mB92PPE5A/exec",
+    site: "https://jonaki-bd.github.io/roktosetu/"
+  },
+  torun: {
+    key: "torun",
+    name: "তরুণ ব্লাড ডোনেশন, সিলেট",
+    api: "https://script.google.com/macros/s/AKfycbz19xv54tciMkjPNAhr5Fr8fb9lyM1shQ86Wnhaic7YOfknJuoQ4C8qozF9LHLgoYG8Og/exec", /* parent: নতুন backend deploy করে /exec URL এখানে বসাবেন */
+    site: "https://jonaki-bd.github.io/torun-blood/"
+  }
+};
+var TOKEN_KEYS = { main: "superadmin_token_main", torun: "superadmin_token_torun" };
+var tokens = { main: "", torun: "" };
+try {
+  tokens.main = sessionStorage.getItem(TOKEN_KEYS.main) || "";
+  tokens.torun = sessionStorage.getItem(TOKEN_KEYS.torun) || "";
+} catch (e) {}
+
+function $(id) { return document.getElementById(id); }
+function esc(s) {
+  return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+    return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+  });
+}
+function toBn(n) {
+  return String(n).replace(/\d/g, function (d) { return "০১২৩৪৫৬৭৮৯"[+d]; });
+}
+function apiPost(site, payload) {
+  if (!site.api) return Promise.reject(new Error("এই সাইটের API URL এখনো বসানো হয়নি।"));
+  return fetch(site.api, {
+    method: "POST",
+    headers: { "Content-Type": "text/plain;charset=utf-8" },
+    body: JSON.stringify(payload)
+  }).then(function (r) {
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    return r.json();
+  });
+}
+function saveToken(key, token) {
+  tokens[key] = token || "";
+  try {
+    if (token) sessionStorage.setItem(TOKEN_KEYS[key], token);
+    else sessionStorage.removeItem(TOKEN_KEYS[key]);
+  } catch (e) {}
+}
+function countOf(v) {
+  if (v && typeof v === "object") return +v.total || 0;
+  return +v || 0;
+}
+
+/* ---------- Login ---------- */
+function renderLogin() {
+  var missing = Object.keys(SITES).filter(function (k) { return !SITES[k].api; });
+  $("loginBox").innerHTML =
+    '<form class="card" id="loginForm" novalidate>' +
+    "<h2>দুই সাইটে লগইন করুন</h2>" +
+    '<p class="lead small">প্রতিটি সাইটের admin password আলাদা করে দিন। ' +
+    "Password এই পেজে সংরক্ষিত হয় না — শুধু session token এই ট্যাবের sessionStorage-এ থাকে।</p>" +
+    Object.keys(SITES).map(function (k) {
+      var s = SITES[k];
+      return '<div class="field"><label for="pw_' + k + '">' + esc(s.name) + " — admin password</label>" +
+        '<input type="password" id="pw_' + k + '" autocomplete="current-password"' +
+        (s.api ? "" : " disabled placeholder=\"API URL এখনো বসানো হয়নি\"") + "></div>";
+    }).join("") +
+    (missing.length
+      ? '<div class="result warn">যে সাইটের API URL বসানো হয়নি, সেটিতে এখন লগইন করা যাবে না — বাকিটা চলবে।</div>'
+      : "") +
+    '<button class="btn primary block" type="submit" id="loginBtn">লগইন করুন</button>' +
+    '<div id="loginResult"></div></form>';
+  $("loginForm").addEventListener("submit", onLogin);
+}
+function onLogin(e) {
+  e.preventDefault();
+  var btn = $("loginBtn"), box = $("loginResult");
+  btn.disabled = true;
+  box.innerHTML = "";
+  var jobs = Object.keys(SITES).map(function (k) {
+    var s = SITES[k], pw = $("pw_" + k).value;
+    if (!s.api) return Promise.resolve({ key: k, skipped: true });
+    if (!pw) return Promise.resolve({ key: k, error: "password দেওয়া হয়নি" });
+    return apiPost(s, { action: "adminLogin", password: pw }).then(function (res) {
+      if (res && res.ok && res.token) { saveToken(k, res.token); return { key: k, ok: true }; }
+      return { key: k, error: (res && res.error) || "লগইন ব্যর্থ" };
+    }).catch(function (err) { return { key: k, error: err.message }; });
+  });
+  Promise.all(jobs).then(function (results) {
+    btn.disabled = false;
+    var failed = results.filter(function (r) { return r.error; });
+    if (failed.length) {
+      box.innerHTML = '<div class="result error">' + failed.map(function (r) {
+        return esc(SITES[r.key].name) + ": " + esc(r.error);
+      }).join("<br>") + "</div>";
+    }
+    if (tokens.main || tokens.torun) showDash();
+  });
+}
+
+/* ---------- Dashboard ---------- */
+function showDash() {
+  $("loginBox").innerHTML = "";
+  $("dashBox").hidden = false;
+  loadOverviews();
+}
+function loadOverviews() {
+  $("siteCards").innerHTML = Object.keys(SITES).map(function (k) {
+    var s = SITES[k];
+    return '<div class="card" id="card_' + k + '"><h2>' + esc(s.name) + "</h2>" +
+      '<p class="lead small">লোড হচ্ছে…</p></div>';
+  }).join("");
+  Object.keys(SITES).forEach(function (k) {
+    var s = SITES[k], card = $("card_" + k);
+    if (!s.api) {
+      card.innerHTML = "<h2>" + esc(s.name) + '</h2><p class="lead small">API URL এখনো বসানো হয়নি।</p>';
+      return;
+    }
+    if (!tokens[k]) {
+      card.innerHTML = "<h2>" + esc(s.name) + '</h2><p class="lead small">লগইন করা নেই।</p>' +
+        '<div class="row"><button class="btn" type="button" data-relogin>লগইন করুন</button></div>';
+      return;
+    }
+    apiPost(s, { action: "adminOverview", token: tokens[k] }).then(function (res) {
+      if (!res || !res.ok) throw new Error((res && res.error) || "তথ্য আসেনি");
+      var c = res.counts || {};
+      card.innerHTML = "<h2>" + esc(s.name) + ' <span class="badge on">লগইন আছে</span></h2>' +
+        '<div class="stats">' +
+        stat(countOf(c.donors), "দাতা") + stat(countOf(c.requests), "আবেদন") +
+        stat(countOf(c.volunteers), "স্বেচ্ছাসেবী") + stat(countOf(c.reports), "রিপোর্ট") +
+        "</div>" +
+        (s.site
+          ? '<div class="row"><a class="btn" href="' + esc(s.site) + '#admin" target="_blank" rel="noopener">Admin panel খুলুন</a>' +
+            '<a class="btn ghost" href="' + esc(s.site) + '" target="_blank" rel="noopener">ওয়েবসাইট দেখুন</a></div>'
+          : '<p class="lead small">সাইটের URL এখনো বসানো হয়নি।</p>');
+    }).catch(function (err) {
+      card.innerHTML = "<h2>" + esc(s.name) + '</h2><div class="result error">' + esc(err.message) + "</div>" +
+        '<div class="row"><button class="btn" type="button" data-relogin>আবার লগইন করুন</button></div>';
+    });
+  });
+}
+function stat(n, label) {
+  return '<div class="stat"><b>' + toBn(n) + "</b><span>" + esc(label) + "</span></div>";
+}
+
+/* ---------- দাতা merge ---------- */
+var pendingMerge = null;
+function donorKey(d) {
+  var p = String(d.phone || "").replace(/[\s\-()]/g, "");
+  if (p.indexOf("+880") === 0) p = "0" + p.slice(4);
+  else if (p.indexOf("880") === 0 && p.length === 13) p = "0" + p.slice(3);
+  return p + "|" + String(d.group || "");
+}
+function mergePreview(fromKey, toKey) {
+  var from = SITES[fromKey], to = SITES[toKey], box = $("mergeBox");
+  if (!tokens[fromKey] || !tokens[toKey]) {
+    box.innerHTML = '<div class="result warn">Merge করতে দুই সাইটেই লগইন থাকতে হবে।</div>';
+    return;
+  }
+  box.innerHTML = '<div class="result warn">দুই সাইটের দাতা তালিকা আনা হচ্ছে…</div>';
+  Promise.all([
+    apiPost(from, { action: "adminExportDonors", token: tokens[fromKey] }),
+    apiPost(to, { action: "adminExportDonors", token: tokens[toKey] })
+  ]).then(function (rs) {
+    if (!rs[0].ok) throw new Error(from.name + ": " + (rs[0].error || "export ব্যর্থ"));
+    if (!rs[1].ok) throw new Error(to.name + ": " + (rs[1].error || "export ব্যর্থ"));
+    var existing = {};
+    rs[1].donors.forEach(function (d) { existing[donorKey(d)] = true; });
+    var fresh = [], dup = 0;
+    rs[0].donors.forEach(function (d) {
+      if (existing[donorKey(d)]) dup++;
+      else { fresh.push(d); existing[donorKey(d)] = true; }
+    });
+    pendingMerge = { fromKey: fromKey, toKey: toKey, donors: rs[0].donors };
+    box.innerHTML =
+      '<div class="result warn"><b>' + esc(from.name) + "</b> থেকে <b>" + esc(to.name) + "</b>-এ:<br>" +
+      "মোট দাতা " + toBn(rs[0].count) + " জন · নতুন যোগ হবেন <b>" + toBn(fresh.length) +
+      " জন</b> · আগেই আছেন বলে skip হবেন " + toBn(dup) + " জন।<br>" +
+      '<span class="small">মূল সাইটের তথ্য মুছবে না, শুধু কপি হবে।</span></div>' +
+      '<div class="row"><button class="btn primary" type="button" id="mergeConfirm"' +
+      (fresh.length ? "" : " disabled") + ">নিশ্চিত করুন — কপি শুরু হোক</button>" +
+      '<button class="btn ghost" type="button" id="mergeCancel">বাতিল</button></div>';
+    $("mergeConfirm").addEventListener("click", mergeRun);
+    $("mergeCancel").addEventListener("click", function () {
+      pendingMerge = null; box.innerHTML = "";
+    });
+  }).catch(function (err) {
+    box.innerHTML = '<div class="result error">' + esc(err.message) + "</div>";
+  });
+}
+function mergeRun() {
+  if (!pendingMerge) return;
+  var to = SITES[pendingMerge.toKey], box = $("mergeBox");
+  var btn = $("mergeConfirm");
+  if (btn) btn.disabled = true;
+  box.innerHTML = '<div class="result warn">কপি হচ্ছে…</div>';
+  apiPost(to, { action: "adminImportDonors", token: tokens[pendingMerge.toKey], donors: pendingMerge.donors })
+    .then(function (res) {
+      if (!res || !res.ok) throw new Error((res && res.error) || "import ব্যর্থ");
+      box.innerHTML = '<div class="result ok">সম্পন্ন ✓ নতুন যোগ হয়েছেন <b>' + toBn(res.added) +
+        " জন</b> · duplicate skip " + toBn(res.skipped) + " জন" +
+        (res.invalid ? " · ভুল তথ্য বাদ " + toBn(res.invalid) + " জন" : "") + "।</div>";
+      pendingMerge = null;
+      loadOverviews();
+    })
+    .catch(function (err) {
+      box.innerHTML = '<div class="result error">' + esc(err.message) + "</div>";
+    });
+}
+
+document.addEventListener("click", function (e) {
+  var m = e.target.closest ? e.target.closest("[data-merge]") : null;
+  if (m) {
+    var dir = m.getAttribute("data-merge");
+    if (dir === "main-to-torun") mergePreview("main", "torun");
+    else mergePreview("torun", "main");
+    return;
+  }
+  if (e.target.closest && e.target.closest("[data-relogin]")) {
+    $("dashBox").hidden = true;
+    renderLogin();
+  }
+});
+$("refreshBtn").addEventListener("click", loadOverviews);
+$("logoutBtn").addEventListener("click", function () {
+  saveToken("main", ""); saveToken("torun", "");
+  $("dashBox").hidden = true;
+  renderLogin();
+});
+
+if (tokens.main || tokens.torun) showDash();
+else renderLogin();
+</script>
+</body>
+</html>
