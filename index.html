@@ -471,6 +471,31 @@ input[type="password"],input[type="time"]{width:100%;min-height:48px;padding:11p
 .install-card{display:flex;gap:12px;align-items:center;margin-top:14px}
 .install-card .big-ic{flex:none;width:48px;height:48px;border-radius:14px;display:grid;place-items:center;color:var(--teal);background:var(--teal-bg)}
 .install-card>div{flex:1;min-width:0}
+/* ---------- WhatsApp group / app install ---------- */
+.wa-group-card{margin-top:14px}
+.wa-group-head{display:flex;gap:12px;align-items:center}
+.wa-group-head .big-ic{flex:none;width:48px;height:48px;border-radius:14px;display:grid;place-items:center;color:var(--green);background:var(--green-bg)}
+.wa-group-head .big-ic .ic{width:25px;height:25px}
+.wa-group-head>div{flex:1;min-width:0}
+.wa-group-head b{font-size:16px}
+.wa-group-btns{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px;margin-top:12px}
+.wa-group-btns .btn{min-width:0;padding:10px 8px}
+.app-install-card{margin-top:14px}
+.app-install-card .big-ic{color:var(--red);background:var(--red-soft)}
+.app-install-btn{width:100%;margin-top:12px}
+.install-pop{text-align:center}
+.install-pop .x-btn{position:absolute;top:14px;right:14px}
+.install-pop .app-badge{width:72px;height:72px;border-radius:20px;margin:6px auto 14px;display:grid;place-items:center;
+  background:linear-gradient(145deg,var(--red2),var(--red-dark));box-shadow:0 10px 24px rgba(179,13,40,.28)}
+.install-pop .app-badge svg{width:38px;height:38px}
+.install-pop h3{font-size:20px;margin:0 0 6px}
+.install-pop p{color:var(--muted);font-size:14.5px;margin:0 auto 16px;max-width:340px}
+.install-pop .row{justify-content:center}
+.install-pop .row .btn{flex:1 1 130px}
+.install-pop .ios-steps{text-align:left;background:var(--surface2);border:1px solid var(--border);
+  border-radius:14px;padding:12px 16px;margin:0 0 16px;font-size:14.5px;line-height:1.7}
+.install-pop .pwa-alt{margin-top:10px}
+.install-pop .pwa-alt .btn{width:100%}
 .dpick,.suggest-wrap{position:relative;flex:1 1 0;min-width:0}
 .filter-row>div{flex:1 1 0;min-width:0}
 .dpick input,.suggest-wrap input{padding-right:42px}
@@ -716,12 +741,8 @@ input.missing-field,select.missing-field{border-color:var(--red)!important;
         </button>
       </div>
       <div id="notifyHome" style="margin-top:12px"></div>
-      <div class="card install-card" id="installCard" hidden>
-        <span class="big-ic"><svg class="ic" viewBox="0 0 24 24"><path d="M12 3.5v11M7.5 10.5 12 15l4.5-4.5"/><path d="M4.5 19.5h15"/></svg></span>
-        <div><b>অ্যাপ হিসেবে যোগ করুন</b><br><span class="muted small">হোম স্ক্রিন থেকে এক ট্যাপে রক্তদাতা বন্ধু খুলুন।</span></div>
-        <button class="btn small primary" type="button" id="installBtn">যোগ করুন</button>
-        <button class="x-btn" type="button" id="installDismiss" aria-label="বন্ধ করুন"><svg class="ic" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
-      </div>
+      <div id="waGroupHome"></div>
+      <div id="appInstallHome"></div>
     </div>
 
     <div class="section slim-fraud" role="alert" style="margin-top:20px">
@@ -733,6 +754,7 @@ input.missing-field,select.missing-field{border-color:var(--red)!important;
       <p class="fname">ওসমানীনগর রক্তদাতা বন্ধু</p>
       <p>তুচ্ছ নয় রক্তদান, বাঁচতে পারে একটি প্রাণ · স্থাপিত ২০২৫ · <b>রক্ত সম্পূর্ণ ফ্রি</b></p>
       <p style="font-size:15px;font-weight:700">জরুরি সেবা: <a href="tel:999">৯৯৯</a></p>
+      <p><a href="https://chat.whatsapp.com/LD6FBj1spTgBPTY0pCYV7n?s=sh&amp;p=a&amp;iam=2" target="_blank" rel="noopener">WhatsApp গ্রুপ ১</a> · <a href="https://chat.whatsapp.com/Egbp1YnQt9Q4XEc2WUAmqr?s=sw&amp;p=a&amp;iam=2" target="_blank" rel="noopener">WhatsApp গ্রুপ ২</a> · <a href="https://jonaki-bd.github.io/roktosetu/roktosetu-1.1.apk" data-app-install>অ্যাপ্লিকেশন ইনস্টল করুন</a></p>
       <p><a href="#more">জানুন</a> · <a href="#my">আমার তথ্য</a> · <a href="#admin" style="color:var(--muted);font-weight:400">Admin</a></p>
       <p><small>এই ওয়েবসাইটের তথ্য সাধারণ সচেতনতার জন্য; এটি চিকিৎসা পরামর্শ নয়। রক্তদানের চূড়ান্ত সিদ্ধান্ত হাসপাতাল/ব্লাড ব্যাংকের পরীক্ষার পরই হবে।</small></p>
     </footer>
@@ -811,6 +833,8 @@ input.missing-field,select.missing-field{border-color:var(--red)!important;
         <div class="group-strip stagger" id="groupStrip" aria-live="polite"></div>
       </div>
       <div class="menu-list stagger" id="menuList"></div>
+      <div id="waGroupMore"></div>
+      <div id="appInstallMore"></div>
     </div>
     <div id="morePanel" hidden></div>
   </section>
@@ -901,6 +925,16 @@ input.missing-field,select.missing-field{border-color:var(--red)!important;
     <div class="modal-head"><h3 id="dateTitle">তারিখ বেছে নিন</h3>
       <button class="x-btn" type="button" id="dateClose" aria-label="বন্ধ করুন"><svg class="ic" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
     <div id="dateBody" style="margin-top:8px"></div>
+  </div>
+</div>
+<div class="modal-back" id="installModal" role="dialog" aria-modal="true" aria-labelledby="installTitle">
+  <div class="modal install-pop" style="max-width:440px;position:relative">
+    <div class="grab"></div>
+    <button class="x-btn" type="button" id="installClose" aria-label="বন্ধ করুন"><svg class="ic" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    <div class="app-badge"><svg viewBox="0 0 64 64" aria-hidden="true"><path d="M32 3C32 3 13 27 13 41a19 19 0 0 0 38 0C51 27 32 3 32 3z" fill="#fff"/><path d="M8 54 Q32 40 56 54" stroke="#fff" stroke-width="4" fill="none" stroke-linecap="round"/><path d="M18 49v7M32 45v11M46 49v7" stroke="#fff" stroke-width="3.5" stroke-linecap="round"/></svg></div>
+    <h3 id="installTitle">আমাদের অ্যাপ্লিকেশন ইনস্টল করুন</h3>
+    <p>রক্তদাতা বন্ধু অ্যাপ ফোনে রাখুন — জরুরি আবেদন সবার আগে দেখুন, এক ট্যাপে দাতা খুঁজুন।</p>
+    <div id="installPopBody"></div>
   </div>
 </div>
 
@@ -998,6 +1032,51 @@ var ICONS={
   logout:'<path d="M14 4h5.5v16H14"/><path d="M3.5 12h11M11 7.5 15.5 12 11 16.5"/>'
 };
 function icon(name){ return '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">'+(ICONS[name]||"")+'</svg>'; }
+/* ================= WhatsApp গ্রুপ + অ্যাপ ইনস্টল ================= */
+var WA_GROUP_1="https://chat.whatsapp.com/LD6FBj1spTgBPTY0pCYV7n?s=sh&p=a&iam=2";
+var WA_GROUP_2="https://chat.whatsapp.com/Egbp1YnQt9Q4XEc2WUAmqr?s=sw&p=a&iam=2";
+var APK_URL="https://jonaki-bd.github.io/roktosetu/roktosetu-1.1.apk";
+function isIOSDevice(){
+  return /iphone|ipad|ipod/i.test(navigator.userAgent||"")||
+    (navigator.platform==="MacIntel"&&(navigator.maxTouchPoints||0)>1);
+}
+function isStandaloneApp(){
+  try{
+    return !!(window.RoktoSetuApp)||
+      (window.matchMedia&&window.matchMedia("(display-mode: standalone)").matches)||
+      navigator.standalone===true;
+  }catch(e){ return !!window.RoktoSetuApp; }
+}
+function waGroupCardHtml(){
+  return '<div class="card wa-group-card">'+
+    '<div class="wa-group-head"><span class="big-ic">'+icon("chat")+'</span>'+
+    '<div><b>আমাদের WhatsApp গ্রুপে যোগ দিন</b><br>'+
+    '<span class="muted small">জরুরি রক্তের খবর সবার আগে গ্রুপে পান, সরাসরি যোগ দিন।</span></div></div>'+
+    '<div class="wa-group-btns">'+
+    '<a class="btn wa" href="'+WA_GROUP_1+'" target="_blank" rel="noopener">'+icon("chat")+'গ্রুপ ১</a>'+
+    '<a class="btn wa" href="'+WA_GROUP_2+'" target="_blank" rel="noopener">'+icon("chat")+'গ্রুপ ২</a>'+
+    '</div></div>';
+}
+function appInstallCardHtml(){
+  if(isStandaloneApp()) return "";
+  if(isIOSDevice()){
+    return '<div class="card app-install-card">'+
+      '<div class="wa-group-head"><span class="big-ic">'+icon("download")+'</span>'+
+      '<div><b>অ্যাপ্লিকেশন ইনস্টল করুন</b><br>'+
+      '<span class="muted small">iPhone-এ হোম স্ক্রিনে যোগ করে অ্যাপের মতো ব্যবহার করুন।</span></div></div>'+
+      '<button class="btn primary app-install-btn" type="button" data-open-install>কীভাবে যোগ করবেন</button></div>';
+  }
+  return '<div class="card app-install-card">'+
+    '<div class="wa-group-head"><span class="big-ic">'+icon("download")+'</span>'+
+    '<div><b>অ্যাপ্লিকেশন ইনস্টল করুন</b><br>'+
+    '<span class="muted small">Android অ্যাপ — এক ট্যাপে রক্তদাতা বন্ধু খুলুন।</span></div></div>'+
+    '<a class="btn primary app-install-btn" href="'+APK_URL+'" data-app-install>'+icon("download")+'ইনস্টল করুন</a></div>';
+}
+function renderWaInstallCards(){
+  var wa=waGroupCardHtml(), app=appInstallCardHtml();
+  ["waGroupHome","waGroupMore"].forEach(function(id){ var el=$(id); if(el) el.innerHTML=wa; });
+  ["appInstallHome","appInstallMore"].forEach(function(id){ var el=$(id); if(el) el.innerHTML=app; });
+}
 var toastTimer=null;
 function toast(msg){
   var t=$("toast"); t.textContent=msg; t.classList.add("show");
@@ -2295,7 +2374,8 @@ function renderFaq(){
 function renderAbout(){
   $("morePanel").innerHTML=panelShell("সংগঠন সম্পর্কে","",
     '<div class="card"><p style="margin-top:0"><b>ওসমানীনগর রক্তদাতা বন্ধু</b> (স্থাপিত ২০২৫) একটি স্বেচ্ছাসেবী সংগঠন — জরুরি মুহূর্তে রোগীর পরিবার ও প্রস্তুত রক্তদাতার মধ্যে দ্রুত যোগাযোগ ঘটানোই এর কাজ। রক্ত কেনাবেচা সম্পূর্ণ নিষিদ্ধ; এখানে সব সেবা ফ্রি।</p>'+
-    '<p class="muted">“তুচ্ছ নয় রক্তদান, বাঁচতে পারে একটি প্রাণ” — রক্ত সম্পূর্ণ ফ্রি। জরুরি সেবা: <a href="tel:999">৯৯৯</a></p></div>');
+    '<p class="muted">“তুচ্ছ নয় রক্তদান, বাঁচতে পারে একটি প্রাণ” — রক্ত সম্পূর্ণ ফ্রি। জরুরি সেবা: <a href="tel:999">৯৯৯</a></p></div>'+
+    waGroupCardHtml()+appInstallCardHtml());
   bindBack();
 }
 function renderFraud(){
@@ -3871,32 +3951,88 @@ window.addEventListener("resize",function(){
   if(pill&&navIdx!==-1) pill.style.transform="translateY("+(navIdx*64)+"px)";
 });
 
-/* ================= PWA install ================= */
+/* ================= অ্যাপ ইনস্টল popup (APK প্রধান, PWA বিকল্প) ================= */
 var deferredInstall=null;
+var INSTALL_DISMISS_KEY="roktosetu_install_popup_dismissed_at";
+function installDismissedRecently(){
+  try{
+    var at=parseInt(localStorage.getItem(INSTALL_DISMISS_KEY)||"0",10);
+    return at>0&&(Date.now()-at)<7*24*60*60*1000;
+  }catch(e){ return false; }
+}
+function rememberInstallDismissed(){
+  try{ localStorage.setItem(INSTALL_DISMISS_KEY,String(Date.now())); }catch(e){}
+}
+function renderInstallPopBody(){
+  var body=$("installPopBody"); if(!body) return;
+  if(isIOSDevice()){
+    body.innerHTML=
+      '<div class="ios-steps">iPhone-এ অ্যাপ যোগ করতে:<br>'+
+      '১. Safari-তে নিচের <b>Share</b> বাটনে চাপ দিন<br>'+
+      '২. <b>Add to Home Screen</b> বেছে নিন<br>'+
+      '৩. <b>Add</b> চাপলেই হোম স্ক্রিনে অ্যাপ আসবে</div>'+
+      '<div class="row"><button class="btn primary" type="button" id="installLater">বুঝেছি</button></div>';
+  }else{
+    body.innerHTML=
+      '<div class="row">'+
+      '<a class="btn primary" href="'+APK_URL+'" data-app-install>'+icon("download")+'ইনস্টল করুন</a>'+
+      '<button class="btn ghost" type="button" id="installLater">পরে</button></div>'+
+      (deferredInstall?
+        '<div class="pwa-alt"><button class="btn ghost" type="button" id="installPwa">ব্রাউজার থেকে অ্যাপ যোগ করুন</button></div>':"")+
+      '<p class="muted small" style="margin:12px 0 0">ডাউনলোডের পর ফাইলটি খুললেই ইনস্টল শুরু হবে।</p>';
+  }
+  var later=$("installLater");
+  if(later) later.addEventListener("click",function(){ closeInstallPopup(true); });
+  var pwa=$("installPwa");
+  if(pwa) pwa.addEventListener("click",function(){
+    if(!deferredInstall) return;
+    deferredInstall.prompt();
+    deferredInstall.userChoice.then(function(choice){
+      if(choice&&choice.outcome==="accepted") closeInstallPopup(true);
+      deferredInstall=null; renderInstallPopBody();
+    }).catch(function(){});
+  });
+}
+function openInstallPopup(){
+  if(isStandaloneApp()) return;
+  renderInstallPopBody();
+  $("installModal").classList.add("open");
+}
+function closeInstallPopup(remember){
+  $("installModal").classList.remove("open");
+  if(remember) rememberInstallDismissed();
+}
+$("installClose").addEventListener("click",function(){ closeInstallPopup(true); });
+$("installModal").addEventListener("click",function(e){
+  if(e.target===$("installModal")) closeInstallPopup(true);
+});
+document.addEventListener("click",function(e){
+  var open=e.target.closest?e.target.closest("[data-open-install]"):null;
+  if(open){ openInstallPopup(); return; }
+  var dl=e.target.closest?e.target.closest("[data-app-install]"):null;
+  if(dl){
+    if(isIOSDevice()){ e.preventDefault(); openInstallPopup(); return; }
+    rememberInstallDismissed();
+    closeInstallPopup(false);
+  }
+});
 window.addEventListener("beforeinstallprompt",function(e){
   e.preventDefault();
   deferredInstall=e;
-  var dismissed=false;
-  try{ dismissed=localStorage.getItem("roktosetu_install_dismissed")==="1"; }catch(err){}
-  if(!dismissed) $("installCard").hidden=false;
+  if($("installModal").classList.contains("open")) renderInstallPopBody();
 });
 window.addEventListener("appinstalled",function(){
-  deferredInstall=null; $("installCard").hidden=true;
+  deferredInstall=null; closeInstallPopup(true); renderWaInstallCards();
 });
-$("installBtn").addEventListener("click",function(){
-  if(!deferredInstall) return;
-  deferredInstall.prompt();
-  deferredInstall.userChoice.then(function(choice){
-    if(choice&&choice.outcome==="accepted") $("installCard").hidden=true;
-    deferredInstall=null;
-  }).catch(function(){});
-});
-$("installDismiss").addEventListener("click",function(){
-  $("installCard").hidden=true;
-  try{ localStorage.setItem("roktosetu_install_dismissed","1"); }catch(e){}
-});
+/* ঢুকলেই popup — APK/PWA-র ভেতরে বা ৭ দিনের মধ্যে বন্ধ করে থাকলে নয় */
+setTimeout(function(){
+  if(isStandaloneApp()||installDismissedRecently()) return;
+  if(document.querySelector(".modal-back.open")) return;
+  openInstallPopup();
+},1400);
 
 /* ================= শুরু ================= */
+renderWaInstallCards();
 renderReqChips();
 renderDonorChips();
 renderNotifyCards();
