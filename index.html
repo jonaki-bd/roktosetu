@@ -2830,8 +2830,27 @@ function loadAdminOverview(){
     if(!res||!res.ok){ $("adminOverview").innerHTML=emptyHtml("Overview লোড করা যায়নি",(res&&res.error)||"আবার চেষ্টা করুন।"); return; }
     adminOverviewData=res;
     var counts=res.counts||{};
-    var h='<div class="overview-grid">'+Object.keys(counts).map(function(k){
-      return '<div class="stat"><div class="num">'+toBn(counts[k])+'</div><div class="lbl">'+escapeHtml(COUNT_LABELS[k]||k)+'</div></div>';
+    // Backend: counts.donors/requests are objects {total,active,...},
+    // counts.volunteers/reports are plain numbers. Never render an object raw.
+    function countTotal(v){ return (v&&typeof v==="object")?(+v.total||0):(+v||0); }
+    function countSub(v,parts){
+      if(!v||typeof v!=="object") return "";
+      var s=parts.filter(function(p){ return +v[p[0]]>0; })
+        .map(function(p){ return p[1]+" "+toBn(+v[p[0]]); }).join(" · ");
+      return s?'<div class="lbl">'+escapeHtml(s)+'</div>':"";
+    }
+    var cards=[
+      {k:"donors",sub:countSub(counts.donors,[["active","সক্রিয়"],["paused","বিরতিতে"],["hidden","লুকানো"]])},
+      {k:"requests",sub:countSub(counts.requests,[["active","সক্রিয়"],["fulfilled","পূর্ণ"],["hidden","লুকানো"]])},
+      {k:"volunteers",sub:""},
+      {k:"reports",sub:""}
+    ];
+    Object.keys(counts).forEach(function(k){
+      if(!cards.some(function(c){return c.k===k;})) cards.push({k:k,sub:""});
+    });
+    var h='<div class="overview-grid">'+cards.map(function(c){
+      return '<div class="stat"><div class="num">'+toBn(countTotal(counts[c.k]))+'</div>'+
+        '<div class="lbl">'+escapeHtml(COUNT_LABELS[c.k]||c.k)+'</div>'+c.sub+'</div>';
     }).join("")+'</div>';
     var dups=res.duplicates;
     var dupCount=Array.isArray(dups)?dups.length:(+dups||0);
