@@ -1,5 +1,5 @@
 /**
- * রক্তসেতু (RoktoSetu) — Backend v4: Google Apps Script (V8) + Google Spreadsheet
+ * রক্তসেতু (RoktoSetu) — Backend v5: Google Apps Script (V8) + Google Spreadsheet
  * ==============================================================================
  * Deploy করার নিয়ম:
  *   1. একটি Google Spreadsheet খুলুন (নাম দিন যেমন "RoktoSetu DB")।
@@ -31,6 +31,22 @@
  *
  * জেলা: canonical নাম ইংরেজি (Dhaka, Chattogram, …)। পুরনো বাংলা জেলা মান
  * (ঢাকা, চট্টগ্রাম, …) input-এও চলবে, output-এ ইংরেজি হয়ে আসবে।
+ *
+ * v5 — WhatsApp/screenshot import + OneSignal push:
+ *   - createRequest-এ optional source ('web'|'whatsapp'|'screenshot'), sourceText
+ *     (মূল মেসেজ; শুধু admin দেখতে পাবেন, public output-এ কখনো নয়), hemoglobin,
+ *     neededTimeText। whatsapp/screenshot হলে contactName ঐচ্ছিক (খালি হলে
+ *     "WhatsApp থেকে"), কিন্তু PIN দিলে contactName + contactDob বাধ্যতামূলক।
+ *   - OneSignal: admin panel থেকে adminPushSetup দিয়ে App ID + REST key বসান;
+ *     দুটোই Script Properties-এ (ONESIGNAL_APP_ID / ONESIGNAL_REST_KEY) থাকে,
+ *     REST key কোনো response-এ ফেরত যায় না। GET pushConfig শুধু App ID দেয়
+ *     (frontend SDK init-এর জন্য)। নতুন আবেদন তৈরি হলেই দুই ধাপে push যায়:
+ *     আগে matching tag (group + district + available='true'), তারপর বাকিরা
+ *     (complement filter, যাতে matching-রা দুবার না পায়)। Tag মান: group যেমন
+ *     'O+', district যেমন 'Sylhet', available 'true'/'false'।
+ *   - Push পাঠাতে UrlFetchApp লাগে — v5 deploy-এর পর প্রথমবার script owner-কে
+ *     নতুন external-request permission অনুমোদন করতে হতে পারে (editor থেকে
+ *     setup() বা যেকোনো function একবার Run করে Allow দিন)।
  *
  * Admin (sheet থেকে সরাসরিও করা যায়):
  *   - donors tab-এ status কলামে hidden লিখলে দাতা তালিকা থেকে লুকিয়ে যাবে,
@@ -75,12 +91,13 @@ var DISTRICT_BN_TO_EN = {
   'লালমনিরহাট': 'Lalmonirhat', 'নীলফামারী': 'Nilphamari', 'পঞ্চগড়': 'Panchagarh', 'ঠাকুরগাঁও': 'Thakurgaon'
 };
 var URGENCIES = ['critical', 'urgent', 'normal'];
+var REQUEST_SOURCES = ['web', 'whatsapp', 'screenshot'];
 var GENDERS = ['male', 'female', 'na'];
 var BAD_WORDS = ['fuck', 'shit', 'bitch', 'bastard', 'মাদারচোদ', 'খানকি', 'চোদা', 'বেশ্যা', 'হারামজাদা'];
 // নতুন column সবসময় শেষে যোগ হয়, যাতে পুরনো sheet-এর ক্রম না ভাঙে
 var HEADERS = {
-  donors: ['id','created_at','name','group','district','area','phone','whatsapp','gender','birth_year','weight','last_donation','never_donated','phone_public','paused','status','code','report_count','dob','pin_hash','pin_salt','verified','updated_at'],
-  requests: ['id','created_at','patient_name','hide_patient_name','problem','group','bags','hospital','district','area','needed_at','urgency','contact_name','phone','relation','note','status','code','report_count','contact_dob','pin_hash','pin_salt','updated_at'],
+  donors: ['id','created_at','name','group','district','area','phone','whatsapp','gender','birth_year','weight','last_donation','never_donated','phone_public','paused','status','code','report_count','dob','pin_hash','pin_salt','verified','updated_at','notify_enabled','notify_group','notify_district'],
+  requests: ['id','created_at','patient_name','hide_patient_name','problem','group','bags','hospital','district','area','needed_at','urgency','contact_name','phone','relation','note','status','code','report_count','contact_dob','pin_hash','pin_salt','updated_at','source','source_text','hemoglobin','needed_time_text'],
   volunteers: ['id','created_at','name','district','phone','interest','camp_interest','note','status','updated_at'],
   reports: ['id','created_at','type','target_id','reason']
 };
@@ -177,6 +194,24 @@ function clean_(v, max) {
   if (v === undefined || v === null) return '';
   return String(v).replace(/<[^>]*>/g, ' ').replace(/^[=+\-@]+/, '')
     .replace(/\s+/g, ' ').trim().slice(0, max || 500);
+}
+/**
+ * বহু-লাইনের লেখা (WhatsApp মূল মেসেজ) sanitize: newline সংরক্ষণ করে,
+ * script/style block পুরোপুরি বাদ, বাকি HTML tag বাদ, formula-injection রোধে
+ * শুরুর = + - @ ছেঁটে ফেলা হয় (sheet cell যেন formula না হয়)।
+ */
+function cleanMultiline_(v, max) {
+  if (v === undefined || v === null) return '';
+  var s = String(v).replace(/\r\n?/g, '\n')
+    .replace(/<script[\s\S]*?<\/script\s*>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style\s*>/gi, ' ')
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, ' ');
+  s = s.split('\n').map(function (line) {
+    return line.replace(/[ \t]+/g, ' ').trim();
+  }).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  s = s.replace(/^[=+\-@\t]+/, '').trim();
+  return s.slice(0, max || 2000).trim();
 }
 function hasBadWord_(s) {
   var low = String(s || '').toLowerCase();
@@ -317,6 +352,8 @@ function doGet(e) {
   try {
     var p = (e && e.parameter) || {};
     if (p.action === 'ping') return json_({ ok: true, pong: true, time: new Date().toISOString() });
+    // App ID public (frontend SDK init); REST key কখনো নয়
+    if (p.action === 'pushConfig') return json_({ ok: true, appId: pushAppId_() });
     ensureSheets();
     if (p.action === 'stats') return json_({ ok: true, stats: getStats_() });
     if (p.action === 'donors') return json_({ ok: true, donors: getDonors_(p) });
@@ -411,7 +448,11 @@ function getRequests_(p) {
         neededAt: iso_(r.needed_at), urgency: String(r.urgency || 'normal'),
         contactName: String(r.contact_name || ''), phone: String(r.phone || ''),
         whatsapp: String(r.phone || '') || null, relation: String(r.relation || ''),
-        note: String(r.note || ''), createdAt: iso_(r.created_at), status: String(r.status || '')
+        note: String(r.note || ''), createdAt: iso_(r.created_at), status: String(r.status || ''),
+        // source_text (মূল মেসেজ) public নয় — শুধু admin দেখতে পাবেন
+        source: String(r.source || '') || 'web',
+        hemoglobin: String(r.hemoglobin || ''),
+        neededTimeText: String(r.needed_time_text || '')
       };
     });
 }
@@ -450,7 +491,9 @@ function doPost(e) {
       setupAdmin: setupAdmin_, adminLogin: adminLogin_,
       adminChangePassword: adminChangePassword_, adminOverview: adminOverview_,
       adminList: adminList_, adminUpdate: adminUpdate_,
-      adminDelete: adminDelete_, adminResetPin: adminResetPin_
+      adminDelete: adminDelete_, adminResetPin: adminResetPin_,
+      adminPushSetup: adminPushSetup_, adminPushStatus: adminPushStatus_,
+      adminPushTest: adminPushTest_
     };
     if (!handlers[body.action]) return json_(fail_('অজানা অনুরোধ।'));
     return json_(handlers[body.action](body));
@@ -506,6 +549,10 @@ function registerDonor_(b) {
   if (!never && b.lastDonation && !last) return fail_('শেষ রক্তদানের তারিখ ঠিকমতো দিন।');
   if (last && last > new Date()) return fail_('শেষ রক্তদানের তারিখ ভবিষ্যতের হতে পারে না।');
 
+  // push notification পছন্দ (ঐচ্ছিক); group/district না দিলে নিজেরটাই ধরা হয়
+  var notify = parseNotify_(b, b.group, district);
+  if (notify.error) return fail_(notify.error);
+
   var duplicate = readRows_('donors').some(function (d) {
     return d.status === 'active' && String(d.phone) === phone && d.group === b.group;
   });
@@ -518,9 +565,45 @@ function registerDonor_(b) {
     birth_year: birthYear, weight: weight, last_donation: last ? last.toISOString() : '',
     never_donated: never, phone_public: truthy_(b.phonePublic), paused: false,
     status: 'active', code: code, report_count: 0,
-    dob: dob, pin_hash: pinHash, pin_salt: pinSalt, verified: false, updated_at: nowIso
+    dob: dob, pin_hash: pinHash, pin_salt: pinSalt, verified: false, updated_at: nowIso,
+    notify_enabled: notify.enabled, notify_group: notify.group, notify_district: notify.district
   });
   return { ok: true, id: id, code: code };
+}
+
+/**
+ * Donor push পছন্দ পড়া: notifyEnabled/notifyGroup/notifyDistrict
+ * (snake_case alias-ও চলবে)। defaultGroup/defaultDistrict null হলে
+ * (myUpdateDonor-এ) অনুপস্থিত field undefined থাকে = বদলাবে না।
+ */
+function parseNotify_(src, defaultGroup, defaultDistrict) {
+  function pick(camel, snake) {
+    return src[camel] !== undefined ? src[camel] : src[snake];
+  }
+  var enabled = pick('notifyEnabled', 'notify_enabled');
+  var group = pick('notifyGroup', 'notify_group');
+  var district = pick('notifyDistrict', 'notify_district');
+  var out = {};
+  out.enabled = enabled === undefined
+    ? (defaultGroup === null ? undefined : false) : truthy_(enabled);
+  if (group === undefined) {
+    out.group = defaultGroup === null ? undefined : defaultGroup;
+  } else if (group === null || group === '') {
+    out.group = defaultGroup === null ? '' : defaultGroup;
+  } else if (GROUPS.indexOf(group) === -1) {
+    return { error: 'সঠিক রক্তের গ্রুপ বেছে নিন।' };
+  } else {
+    out.group = group;
+  }
+  if (district === undefined) {
+    out.district = defaultDistrict === null ? undefined : defaultDistrict;
+  } else if (district === null || district === '') {
+    out.district = defaultDistrict === null ? '' : defaultDistrict;
+  } else {
+    out.district = normalizeDistrict_(district);
+    if (!out.district) return { error: 'সঠিক জেলা বেছে নিন।' };
+  }
+  return out;
 }
 
 function createRequest_(b) {
@@ -529,11 +612,27 @@ function createRequest_(b) {
       contactName = clean_(b.contactName, 60), relation = clean_(b.relation, 60),
       note = clean_(b.note, 500);
   var district = normalizeDistrict_(b.district);
+  // v5 import: source/sourceText/hemoglobin/neededTimeText (সব ঐচ্ছিক)
+  var source = (b.source === undefined || b.source === null || b.source === '') ? 'web' : String(b.source);
+  if (REQUEST_SOURCES.indexOf(source) === -1) return fail_('সঠিক source বেছে নিন।');
+  var quickImport = source !== 'web'; // whatsapp/screenshot quick পথ
+  var sourceText = cleanMultiline_(b.sourceText, 2000);
+  var hemoglobin = clean_(b.hemoglobin, 40), neededTimeText = clean_(b.neededTimeText, 80);
   var err = checkText_('রোগীর নাম', patientName, 0, 60) || checkText_('সমস্যা', problem, 2, 500) ||
             checkText_('হাসপাতাল', hospital, 2, 120) || checkText_('এলাকা', area, 0, 80) ||
-            checkText_('যোগাযোগের নাম', contactName, 2, 60) || checkText_('সম্পর্ক', relation, 0, 60) ||
-            checkText_('নোট', note, 0, 500) || checkGroupDistrict_(b.group, b.district);
+            // quick import-এ contactName ঐচ্ছিক; দিলে আগের মতোই যাচাই
+            (contactName || !quickImport ? checkText_('যোগাযোগের নাম', contactName, 2, 60) : null) ||
+            checkText_('সম্পর্ক', relation, 0, 60) ||
+            checkText_('নোট', note, 0, 500) ||
+            checkText_('হিমোগ্লোবিন', hemoglobin, 0, 40) ||
+            checkText_('সময়', neededTimeText, 0, 80) ||
+            checkGroupDistrict_(b.group, b.district);
   if (err) return fail_(err);
+  if (quickImport && !contactName) {
+    // PIN দিলে নাম ছাড়া পরে manage করা যাবে না — তাই বাধ্যতামূলক
+    if (pinGiven_(b)) return fail_('PIN দিলে যোগাযোগের নাম ও জন্ম তারিখ দিতে হবে।');
+    contactName = 'WhatsApp থেকে';
+  }
   if (!truthy_(b.consent)) return fail_('সম্মতি দেওয়া বাধ্যতামূলক।');
   var bags = parseInt(b.bags, 10);
   if (isNaN(bags) || bags < 1 || bags > 20) return fail_('ব্যাগের সংখ্যা ১ থেকে ২০-এর মধ্যে হতে হবে।');
@@ -551,6 +650,8 @@ function createRequest_(b) {
   var pinSalt = '', pinHash = '';
   if (pinGiven_(b)) {
     if (!validPin_(b.pin)) return fail_('PIN ৪ থেকে ৬ সংখ্যার হতে হবে।');
+    // quick import-এ PIN থাকলে contactName (উপরে যাচাই) + contactDob দুটোই লাগবে
+    if (quickImport && !contactDob) return fail_('PIN দিলে যোগাযোগের নাম ও জন্ম তারিখ দিতে হবে।');
     pinSalt = makeSalt_();
     pinHash = hashSecret_(pinSalt, String(b.pin));
   }
@@ -569,8 +670,11 @@ function createRequest_(b) {
     bags: bags, hospital: hospital, district: district, area: area,
     needed_at: needed.toISOString(), urgency: urgency, contact_name: contactName,
     phone: phone, relation: relation, note: note, status: 'active', code: code, report_count: 0,
-    contact_dob: contactDob, pin_hash: pinHash, pin_salt: pinSalt, updated_at: nowIso
+    contact_dob: contactDob, pin_hash: pinHash, pin_salt: pinSalt, updated_at: nowIso,
+    source: source, source_text: sourceText, hemoglobin: hemoglobin, needed_time_text: neededTimeText
   });
+  // push ব্যর্থ হলেও আবেদন তৈরি সফলই থাকবে (ভেতরে try/catch)
+  sendPushForRequest_({ group: b.group, bags: bags, hospital: hospital, district: district });
   return { ok: true, id: id, code: code };
 }
 
@@ -674,6 +778,9 @@ function donorRecord_(d) {
     lastDonation: dateOnly_(d.last_donation) || null,
     neverDonated: truthy_(d.never_donated), phonePublic: truthy_(d.phone_public),
     paused: truthy_(d.paused), verified: truthy_(d.verified),
+    notifyEnabled: truthy_(d.notify_enabled),
+    notifyGroup: String(d.notify_group || ''),
+    notifyDistrict: normalizeDistrict_(d.notify_district) || String(d.notify_district || ''),
     status: String(d.status || ''),
     createdAt: iso_(d.created_at), updatedAt: iso_(d.updated_at)
   };
@@ -689,6 +796,9 @@ function requestRecord_(r) {
     urgency: String(r.urgency || 'normal'), contactName: String(r.contact_name || ''),
     phone: String(r.phone || ''), relation: String(r.relation || ''),
     note: String(r.note || ''), status: String(r.status || ''),
+    source: String(r.source || '') || 'web',
+    hemoglobin: String(r.hemoglobin || ''),
+    neededTimeText: String(r.needed_time_text || ''),
     contactDob: dateOnly_(r.contact_dob) || null,
     createdAt: iso_(r.created_at), updatedAt: iso_(r.updated_at)
   };
@@ -775,6 +885,11 @@ function myUpdateDonor_(b) {
       }
     }
   }
+  var notify = parseNotify_(f, null, null);
+  if (notify.error) return fail_(notify.error);
+  if (notify.enabled !== undefined) u.notify_enabled = notify.enabled;
+  if (notify.group !== undefined) u.notify_group = notify.group;
+  if (notify.district !== undefined) u.notify_district = notify.district;
   if (u.phone !== undefined && u.phone !== String(d.phone || '')) {
     var duplicate = readRows_('donors').some(function (o) {
       return String(o.id) !== String(d.id) && o.status === 'active' &&
@@ -795,7 +910,9 @@ function myUpdateRequest_(b) {
   var textFields = [
     ['problem', 'problem', 'সমস্যা', 2, 500], ['hospital', 'hospital', 'হাসপাতাল', 2, 120],
     ['area', 'area', 'এলাকা', 0, 80], ['note', 'note', 'নোট', 0, 500],
-    ['patientName', 'patient_name', 'রোগীর নাম', 0, 60], ['relation', 'relation', 'সম্পর্ক', 0, 60]
+    ['patientName', 'patient_name', 'রোগীর নাম', 0, 60], ['relation', 'relation', 'সম্পর্ক', 0, 60],
+    ['hemoglobin', 'hemoglobin', 'হিমোগ্লোবিন', 0, 40],
+    ['neededTimeText', 'needed_time_text', 'সময়', 0, 80]
   ];
   for (var i = 0; i < textFields.length; i++) {
     var tf = textFields[i];
@@ -939,7 +1056,7 @@ function adminChangePassword_(b) {
   return { ok: true };
 }
 
-var BOOL_COLS = ['phone_public', 'paused', 'never_donated', 'verified', 'hide_patient_name', 'camp_interest'];
+var BOOL_COLS = ['phone_public', 'paused', 'never_donated', 'verified', 'hide_patient_name', 'camp_interest', 'notify_enabled'];
 /** admin-এর জন্য পুরো row: সব column, district ইংরেজি, pin_hash/pin_salt বাদ, codeসহ */
 function adminRow_(tab, row) {
   var obj = {};
@@ -949,7 +1066,7 @@ function adminRow_(tab, row) {
     if (v instanceof Date) {
       v = (h === 'dob' || h === 'contact_dob') ? dateOnly_(v) : v.toISOString();
     }
-    if (h === 'district') v = normalizeDistrict_(v) || String(v || '');
+    if (h === 'district' || h === 'notify_district') v = normalizeDistrict_(v) || String(v || '');
     if (BOOL_COLS.indexOf(h) !== -1) v = truthy_(v);
     obj[h] = v;
   });
@@ -1005,8 +1122,8 @@ function adminList_(b) {
 }
 
 var ADMIN_FIELDS = {
-  donors: ['name','group','district','area','phone','whatsapp','gender','dob','weight','last_donation','never_donated','phone_public','paused','status','verified'],
-  requests: ['patient_name','hide_patient_name','problem','group','bags','hospital','district','area','needed_at','urgency','contact_name','phone','relation','note','status'],
+  donors: ['name','group','district','area','phone','whatsapp','gender','dob','weight','last_donation','never_donated','phone_public','paused','status','verified','notify_enabled','notify_group','notify_district'],
+  requests: ['patient_name','hide_patient_name','problem','group','bags','hospital','district','area','needed_at','urgency','contact_name','phone','relation','note','status','source','source_text','hemoglobin','needed_time_text'],
   volunteers: ['name','district','phone','interest','camp_interest','note','status'],
   reports: ['reason']
 };
@@ -1019,7 +1136,8 @@ var ADMIN_STATUS = {
 var ADMIN_TEXT = {
   name: ['নাম', 2, 60], area: ['এলাকা', 0, 80], patient_name: ['রোগীর নাম', 0, 60],
   problem: ['সমস্যা', 2, 500], hospital: ['হাসপাতাল', 2, 120], contact_name: ['যোগাযোগের নাম', 2, 60],
-  relation: ['সম্পর্ক', 0, 60], note: ['নোট', 0, 500], interest: ['আগ্রহ', 0, 200], reason: ['কারণ', 0, 500]
+  relation: ['সম্পর্ক', 0, 60], note: ['নোট', 0, 500], interest: ['আগ্রহ', 0, 200], reason: ['কারণ', 0, 500],
+  hemoglobin: ['হিমোগ্লোবিন', 0, 40], needed_time_text: ['সময়', 0, 80]
 };
 
 function adminUpdate_(b) {
@@ -1039,6 +1157,21 @@ function adminUpdate_(b) {
     } else if (col === 'district') {
       u[col] = normalizeDistrict_(v);
       if (!u[col]) return fail_('সঠিক জেলা বেছে নিন।');
+    } else if (col === 'notify_group') {
+      if (v === '' || v === null) u[col] = '';
+      else if (GROUPS.indexOf(v) === -1) return fail_('সঠিক রক্তের গ্রুপ বেছে নিন।');
+      else u[col] = v;
+    } else if (col === 'notify_district') {
+      if (v === '' || v === null) u[col] = '';
+      else {
+        u[col] = normalizeDistrict_(v);
+        if (!u[col]) return fail_('সঠিক জেলা বেছে নিন।');
+      }
+    } else if (col === 'source') {
+      if (REQUEST_SOURCES.indexOf(v) === -1) return fail_('সঠিক source বেছে নিন।');
+      u[col] = v;
+    } else if (col === 'source_text') {
+      u[col] = cleanMultiline_(v, 2000);
     } else if (col === 'phone' || col === 'whatsapp') {
       if (col === 'whatsapp' && (v === '' || v === null)) u[col] = '';
       else {
@@ -1123,4 +1256,141 @@ function adminResetPin_(b) {
   setCell_(tab, row._row, 'updated_at', new Date().toISOString());
   rlClear_(rlKey_('myClaim', b.type + ':' + String(b.id || '')));
   return { ok: true };
+}
+
+// ---------- OneSignal push (v5) ----------
+// App ID + REST key Script Properties-এ থাকে; REST key কোনো response-এ যায় না।
+// Tag মান frontend-এর সঙ্গে মিলিয়ে: group 'O+', district 'Sylhet', available 'true'/'false'।
+var PUSH_URL = 'https://jonaki-bd.github.io/roktosetu/#requests';
+var ONESIGNAL_API = 'https://onesignal.com/api/v1/notifications';
+
+function pushAppId_() {
+  var id = props_().getProperty('ONESIGNAL_APP_ID');
+  return id ? String(id) : null;
+}
+function pushRestKey_() {
+  var key = props_().getProperty('ONESIGNAL_REST_KEY');
+  return key ? String(key) : null;
+}
+function pushConfigured_() { return !!(pushAppId_() && pushRestKey_()); }
+
+/**
+ * নতুন আবেদনের দুই ধাপের push payload (pure function — test-এ যাচাই হয়)।
+ * req: {group, bags, hospital, district}। ফেরত: [matching, বাকিরা]।
+ * ধাপ ১: group = G AND district = D AND available = 'true' (জোরালো, priority 10)।
+ * ধাপ ২: complement — group != G OR district != D OR group/district tag নেই
+ *        (matching-রা দুবার পাবে না; priority 5)।
+ */
+function buildPushPayloads_(req, appId) {
+  var group = String(req.group || ''), district = String(req.district || '');
+  var bags = Number(req.bags) || 0, hospital = String(req.hospital || '');
+  var body = group + ' গ্রুপের ' + bags + ' ব্যাগ রক্ত দরকার — ' + hospital + ', ' + district + '।';
+  function base(title, priority, filters) {
+    return {
+      app_id: appId,
+      headings: { en: title },
+      contents: { en: body },
+      url: PUSH_URL,
+      priority: priority,
+      ttl: 86400,
+      filters: filters,
+      data: { type: 'blood_request', group: group, district: district }
+    };
+  }
+  var matching = base('🩸 আপনার গ্রুপের জরুরি রক্ত দরকার', 10, [
+    { field: 'tag', key: 'group', value: group, relation: '=' },
+    { operator: 'AND' },
+    { field: 'tag', key: 'district', value: district, relation: '=' },
+    { operator: 'AND' },
+    { field: 'tag', key: 'available', value: 'true', relation: '=' }
+  ]);
+  var rest = base('🩸 জরুরি রক্তের আবেদন', 5, [
+    { field: 'tag', key: 'group', value: group, relation: '!=' },
+    { operator: 'OR' },
+    { field: 'tag', key: 'district', value: district, relation: '!=' },
+    { operator: 'OR' },
+    { field: 'tag', key: 'group', relation: 'not_exists' },
+    { operator: 'OR' },
+    { field: 'tag', key: 'district', relation: 'not_exists' },
+    { operator: 'OR' },
+    { field: 'tag', key: 'available', value: 'true', relation: '!=' },
+    { operator: 'OR' },
+    { field: 'tag', key: 'available', relation: 'not_exists' }
+  ]);
+  return [matching, rest];
+}
+
+/** একটি payload OneSignal-এ পাঠানো; ফেরত {status, recipients, id} (key কখনো নয়) */
+function sendPushPayload_(payload, restKey) {
+  var res = UrlFetchApp.fetch(ONESIGNAL_API, {
+    method: 'post',
+    contentType: 'application/json',
+    headers: { Authorization: 'Basic ' + restKey },
+    payload: JSON.stringify(payload),
+    muteHttpExceptions: true
+  });
+  var out = { status: res.getResponseCode(), recipients: null, id: null };
+  try {
+    var parsed = JSON.parse(res.getContentText() || '{}');
+    if (parsed) {
+      if (parsed.recipients !== undefined) out.recipients = parsed.recipients;
+      if (parsed.id) out.id = String(parsed.id);
+    }
+  } catch (e) { /* response parse না হলেও status-ই যথেষ্ট */ }
+  return out;
+}
+
+/** নতুন আবেদনে দুই ধাপে push; configured না থাকলে/ব্যর্থ হলে নীরবে বাদ */
+function sendPushForRequest_(req) {
+  try {
+    if (!pushConfigured_()) return;
+    var payloads = buildPushPayloads_(req, pushAppId_());
+    var key = pushRestKey_();
+    for (var i = 0; i < payloads.length; i++) { // matching আগে
+      try { sendPushPayload_(payloads[i], key); } catch (e) { /* পরের ধাপ তবু চলবে */ }
+    }
+  } catch (e) { /* push ব্যর্থ হলে আবেদন তৈরি ব্যর্থ হবে না */ }
+}
+
+function adminPushSetup_(b) {
+  if (!adminAuth_(b.token)) return fail_('Admin session মেয়াদ শেষ বা ভুল। আবার login করুন।');
+  var appId = String(b.appId == null ? '' : b.appId).trim();
+  if (!appId || /\s/.test(appId) || appId.length > 100) return fail_('সঠিক OneSignal App ID দিন।');
+  props_().setProperty('ONESIGNAL_APP_ID', appId);
+  var restKey = String(b.restKey == null ? '' : b.restKey).trim();
+  if (restKey) props_().setProperty('ONESIGNAL_REST_KEY', restKey); // খালি হলে আগেরটাই থাকে
+  return { ok: true, configured: pushConfigured_(), appId: pushAppId_() };
+}
+
+function adminPushStatus_(b) {
+  if (!adminAuth_(b.token)) return fail_('Admin session মেয়াদ শেষ বা ভুল। আবার login করুন।');
+  return { ok: true, configured: pushConfigured_(), appId: pushAppId_() };
+}
+
+function adminPushTest_(b) {
+  if (!adminAuth_(b.token)) return fail_('Admin session মেয়াদ শেষ বা ভুল। আবার login করুন।');
+  if (!pushConfigured_()) return fail_('OneSignal এখনো setup করা হয়নি।');
+  try {
+    var result = sendPushPayload_({
+      app_id: pushAppId_(),
+      headings: { en: '🩸 রক্তসেতু test notification' },
+      contents: { en: 'Push notification ঠিকমতো কাজ করছে।' },
+      url: PUSH_URL,
+      priority: 10,
+      ttl: 3600,
+      // tag থাকুক বা না থাকুক — সব subscriber
+      filters: [
+        { field: 'tag', key: 'available', relation: 'exists' },
+        { operator: 'OR' },
+        { field: 'tag', key: 'available', relation: 'not_exists' }
+      ],
+      data: { type: 'push_test' }
+    }, pushRestKey_());
+    if (result.status < 200 || result.status >= 300) {
+      return fail_('Push পাঠাতে সমস্যা হয়েছে (HTTP ' + result.status + ')। App ID ও REST key যাচাই করুন।');
+    }
+    return { ok: true, sent: true, recipients: result.recipients, id: result.id };
+  } catch (e) {
+    return fail_('Push পাঠাতে সমস্যা হয়েছে। আবার চেষ্টা করুন।');
+  }
 }
