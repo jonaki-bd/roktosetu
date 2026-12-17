@@ -2315,7 +2315,7 @@ var MORE_RENDER={how:renderHow,quiz:function(){quizIdx=0;quizAns={};renderQuiz()
 
 
 /* ================= আমার তথ্য (#my) ================= */
-var myPins={}, myLoaded={}, lookupType="donor", claimType="donor";
+var myPins={}, myLoaded={}, lookupType="donor", claimType="donor", lookupOpen=false;
 function myKey(type,id){ return type+":"+id; }
 function recordName(type,rec){ return type==="donor"?(rec.name||""):(rec.contactName||rec.name||""); }
 function recordDob(type,rec){ return type==="donor"?(rec.dob||""):(rec.contactDob||rec.dob||""); }
@@ -2421,6 +2421,11 @@ function renderMyView(){
       '<p class="lead small">এই ফোনে আগের নিবন্ধনের আইডি ও গোপন কোড আছে। PIN বসিয়ে নিলে পরে যেকোনো ফোন থেকে তথ্য সংশোধন করতে পারবেন।</p>'+
       '<div class="card-actions"><button type="button" class="btn small primary" data-legacy-claim>'+icon("key")+'গোপন কোড দিয়ে PIN বসান</button></div></div>';
   }
+  if(mine.length&&!lookupOpen){
+    h+='<div class="card my-card" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">'+
+      '<span class="lead small" style="flex:1 1 180px;margin:0">অন্য প্রোফাইল বা আবেদন খুঁজতে চাইলে</span>'+
+      '<button type="button" class="btn small" data-lookup-open>'+icon("key")+'অন্য তথ্য খুঁজুন</button></div>';
+  }else{
   h+='<div class="card my-card"><h3>'+icon("key")+'অন্য ফোন থেকে আমার তথ্য খুঁজুন</h3>'+
     '<p class="lead small" style="margin-bottom:12px">নিবন্ধনের সময় দেওয়া নাম, জন্মতারিখ ও PIN দিন।</p>'+
     '<div class="seg-row" role="group" aria-label="কী খুঁজছেন">'+
@@ -2445,7 +2450,9 @@ function renderMyView(){
     '</div>'+
     dateFieldHtml("clDob","জন্মতারিখ",{required:true,kind:"dob"})+
     pinFieldsHtml("claim")+
-    '<button class="btn primary" type="submit" style="width:100%">PIN বসান</button></form></details>';
+    '<button class="btn primary" type="submit" style="width:100%">PIN বসান</button></form></details>'+
+    (mine.length?'<div style="text-align:center;margin-top:12px"><button type="button" class="btn small ghost" data-lookup-close>খোঁজার form লুকান</button></div>':'');
+  }
   box.innerHTML=h;
   mine.forEach(function(entry,i){
     var px=(entry.type==="donor"?"myD":"myR")+i+"_";
@@ -2486,6 +2493,7 @@ function openMyRecord(key,btn){
     btn.disabled=false; btn.textContent="তথ্য দেখুন";
     if(res&&res.ok&&res.records&&res.records.length){
       absorbMyRecords(type,res.records,pin);
+      lookupOpen=false;
       renderMyView();
       toast("আপনার তথ্য পাওয়া গেছে ✓");
     }else toast((res&&res.error)||"তথ্য পাওয়া যায়নি — নাম, জন্মতারিখ ও PIN মিলিয়ে দেখুন");
@@ -2553,6 +2561,11 @@ function submitMyUpdate(type,key,fields,btn,doneMsg){
   });
 }
 $("myBox").addEventListener("click",function(e){
+  var lo=e.target.closest("[data-lookup-open]");
+  if(lo){ lookupOpen=true; renderMyView();
+    var lk=$("lkName"); if(lk){ lk.scrollIntoView({behavior:"smooth",block:"center"}); lk.focus({preventScroll:true}); } return; }
+  var lc=e.target.closest("[data-lookup-close]");
+  if(lc){ lookupOpen=false; renderMyView(); return; }
   var lt=e.target.closest("[data-lookup-type]");
   if(lt){ lookupType=lt.getAttribute("data-lookup-type");
     document.querySelectorAll("[data-lookup-type]").forEach(function(b){b.setAttribute("aria-pressed",b===lt);}); return; }
@@ -2580,6 +2593,7 @@ $("myBox").addEventListener("click",function(e){
   if(legacyClaim){
     var ld=readStore("roktosetu_my_donor",null)||{};
     claimType="donor";
+    lookupOpen=true; renderMyView();
     var cb=$("claimBox"); if(cb){ cb.open=true; cb.scrollIntoView({behavior:"smooth",block:"start"}); }
     if($("clId")) $("clId").value=ld.id||"";
     if($("clCode")) $("clCode").value=ld.code||"";
@@ -2621,6 +2635,7 @@ $("myBox").addEventListener("submit",function(e){
       btn.disabled=false; btn.textContent="আমার তথ্য খুঁজুন";
       if(res&&res.ok&&res.records&&res.records.length){
         absorbMyRecords(lookupType,res.records,pin);
+        lookupOpen=false;
         renderMyView();
         toast("আপনার তথ্য পাওয়া গেছে ✓");
         window.scrollTo({top:0,behavior:"smooth"});
@@ -2637,9 +2652,16 @@ $("myBox").addEventListener("submit",function(e){
     apiPost({action:"myClaim",type:claimType,id:val("clId"),code:val("clCode"),dob:getDateValue("clDob"),pin:pin2}).then(function(res){
       btn2.disabled=false; btn2.textContent="PIN বসান";
       if(res&&res.ok){
-        cacheMyRecord(claimType,val("clId"),val("clName"),getDateValue("clDob"));
-        toast("PIN বসানো হয়েছে ✓ এখন নাম, জন্মতারিখ ও PIN দিয়ে তথ্য খুলতে পারবেন।");
-        renderMyView();
+        var cName=val("clName"), cDob=getDateValue("clDob"), cType=claimType;
+        cacheMyRecord(cType,val("clId"),cName,cDob);
+        lookupOpen=false;
+        toast("PIN বসানো হয়েছে ✓");
+        if(cName){
+          myLookup(cType,cName,cDob,pin2).then(function(r2){
+            if(r2&&r2.ok&&r2.records&&r2.records.length) absorbMyRecords(cType,r2.records,pin2);
+            renderMyView();
+          }).catch(function(){ renderMyView(); });
+        }else renderMyView();
       }else toast((res&&res.error)||"PIN বসানো যায়নি — আইডি ও গোপন কোড মিলিয়ে দেখুন");
     }).catch(function(){ btn2.disabled=false; btn2.textContent="PIN বসান"; toast("সংযোগে সমস্যা — আবার চেষ্টা করুন"); });
     return;
