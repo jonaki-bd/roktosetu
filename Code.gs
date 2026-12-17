@@ -1,5 +1,5 @@
 /**
- * ওসমানীনগর রক্তদাতা বন্ধু — Backend v6: Google Apps Script (V8) + Google Spreadsheet
+ * ওসমানীনগর রক্তদাতা বন্ধু — Backend v7: Google Apps Script (V8) + Google Spreadsheet
  * ==============================================================================
  * Deploy করার নিয়ম:
  *   1. একটি Google Spreadsheet খুলুন (নাম দিন যেমন "RoktoSetu DB")।
@@ -55,10 +55,22 @@
  *   - নতুন আবেদনে OneSignal-এর পাশাপাশি FCM HTTP v1-এ push যায়: আগে matching
  *     group+district (HIGH priority), তারপর বাকিরা। মৃত token sheet থেকে মুছে যায়।
  *
+ * v7 — status tracking, duplicate সতর্কতা, দাতা reconfirm, admin log, backup:
+ *   - requests.status: active → donor_found → donor_on_way → fulfilled / cancelled
+ *     (+ hidden admin-এর)। updateRequestStatus দিয়ে owner (code/PIN) বা admin
+ *     ধাপ বদলাতে পারবেন; fulfilled/cancelled/hidden public feed-এ আসে না।
+ *   - একই ফোন+গ্রুপ+হাসপাতালের ৪৮ ঘণ্টার মধ্যে একাধিক active আবেদন থাকলে
+ *     adminOverview-এর duplicates-এ "সম্ভাব্য duplicate" সতর্কতা আসে (আটকায় না)।
+ *   - donors-এ last_confirmed_at + contact_time (anytime/daytime/urgent_only)।
+ *   - admin_logs tab-এ admin-এর গুরুত্বপূর্ণ কাজের log থাকে।
+ *   - dailyBackup(): spreadsheet-এর তারিখসহ copy Drive-এ, ১৪ দিনের পুরনো backup
+ *     trash-এ। একবার setupBackupTrigger() চালালে প্রতিদিনের trigger বসবে
+ *     (Drive permission চাইলে Allow দিন)।
+ *
  * Admin (sheet থেকে সরাসরিও করা যায়):
  *   - donors tab-এ status কলামে hidden লিখলে দাতা তালিকা থেকে লুকিয়ে যাবে,
  *     active লিখলে ফিরে আসবে। paused কলামে TRUE দিলে সাময়িক বিরতি।
- *   - requests tab-এ status: active / fulfilled / hidden।
+ *   - requests tab-এ status: active / donor_found / donor_on_way / fulfilled / cancelled / hidden।
  *   - report_count ৩+ হলে status auto hidden হয়; যাচাই করে active করে ফেরত আনুন।
  *   - code কলামটি গোপন কোড — কারো সঙ্গে share করবেন না।
  */
@@ -100,14 +112,18 @@ var DISTRICT_BN_TO_EN = {
 var URGENCIES = ['critical', 'urgent', 'normal'];
 var REQUEST_SOURCES = ['web', 'whatsapp', 'screenshot'];
 var GENDERS = ['male', 'female', 'na'];
+var CONTACT_TIMES = ['anytime', 'daytime', 'urgent_only'];
+var REQUEST_STATUSES = ['active', 'donor_found', 'donor_on_way', 'fulfilled', 'cancelled'];
+var REQUEST_FEED_STATUSES = ['active', 'donor_found', 'donor_on_way'];
 var BAD_WORDS = ['fuck', 'shit', 'bitch', 'bastard', 'মাদারচোদ', 'খানকি', 'চোদা', 'বেশ্যা', 'হারামজাদা'];
 // নতুন column সবসময় শেষে যোগ হয়, যাতে পুরনো sheet-এর ক্রম না ভাঙে
 var HEADERS = {
-  donors: ['id','created_at','name','group','district','area','phone','whatsapp','gender','birth_year','weight','last_donation','never_donated','phone_public','paused','status','code','report_count','dob','pin_hash','pin_salt','verified','updated_at','notify_enabled','notify_group','notify_district'],
+  donors: ['id','created_at','name','group','district','area','phone','whatsapp','gender','birth_year','weight','last_donation','never_donated','phone_public','paused','status','code','report_count','dob','pin_hash','pin_salt','verified','updated_at','notify_enabled','notify_group','notify_district','last_confirmed_at','contact_time'],
   requests: ['id','created_at','patient_name','hide_patient_name','problem','group','bags','hospital','district','area','needed_at','urgency','contact_name','phone','relation','note','status','code','report_count','contact_dob','pin_hash','pin_salt','updated_at','source','source_text','hemoglobin','needed_time_text'],
   volunteers: ['id','created_at','name','district','phone','interest','camp_interest','note','status','updated_at'],
   reports: ['id','created_at','type','target_id','reason'],
-  fcm_tokens: ['token','group','district','updated_at','created_at']
+  fcm_tokens: ['token','group','district','updated_at','created_at'],
+  admin_logs: ['id','created_at','action','tab','target_id','detail']
 };
 var TEXT_COLS = ['phone', 'whatsapp', 'dob', 'contact_dob', 'token']; // text হিসেবে রাখা হয় (0/তারিখ বিকৃতি রোধে)
 var LOCKOUT_MSG = 'অনেকবার ভুল চেষ্টা হয়েছে। ১৫ মিনিট পরে আবার চেষ্টা করুন।';
@@ -152,7 +168,11 @@ function ensureSheets() {
   });
 }
 
-function setup() { ensureSheets(); Logger.log('setup সম্পন্ন: donors, requests, volunteers, reports, fcm_tokens'); }
+function setup() {
+  ensureSheets();
+  Logger.log('setup সম্পন্ন: donors, requests, volunteers, reports, fcm_tokens, admin_logs');
+  Logger.log('v7: প্রতিদিনের backup চালু করতে একবার setupBackupTrigger() Run করুন (Drive permission চাইলে Allow দিন)।');
+}
 
 /** Sheet-এর সব row object আকারে; _row = sheet-এর ১-ভিত্তিক row নম্বর */
 function readRows_(name) {
@@ -388,7 +408,7 @@ function getStats_() {
       return !truthy_(d.paused) && donorEligibility_(d, now).available;
     }).length,
     activeRequests: requests.filter(function (r) {
-      return r.status === 'active' && !requestExpired_(r, now);
+      return REQUEST_FEED_STATUSES.indexOf(r.status) !== -1 && !requestExpired_(r, now);
     }).length,
     fulfilledRequests: requests.filter(function (r) { return r.status === 'fulfilled'; }).length,
     districtsCovered: Object.keys(districts).length
@@ -407,7 +427,13 @@ function getDonors_(p) {
     })
     .filter(function (d) { return !p.district || normalizeDistrict_(d.district) === distFilter; })
     .filter(function (d) {
-      return !p.area || String(d.area || '').toLowerCase().indexOf(String(p.area).toLowerCase()) !== -1;
+      if (!p.area) return true;
+      var q = String(p.area).toLowerCase(), area = String(d.area || '').toLowerCase();
+      if (area.indexOf(q) !== -1) return true;
+      // ওসমানীনগর বাংলা/ইংরেজি দুই বানানেই মিলবে
+      var osmani = ['ওসমানীনগর', 'osmaninagar', 'usmaninagar'];
+      return osmani.indexOf(q) !== -1 &&
+        osmani.some(function (o) { return area.indexOf(o) !== -1; });
     })
     .map(function (d) {
       var el = donorEligibility_(d, now);
@@ -418,6 +444,8 @@ function getDonors_(p) {
         area: String(d.area || ''),
         available: el.available, daysUntilAvailable: el.daysUntilAvailable,
         lastDonation: iso_(d.last_donation),
+        lastConfirmedAt: iso_(d.last_confirmed_at),
+        contactTime: CONTACT_TIMES.indexOf(d.contact_time) !== -1 ? d.contact_time : '',
         verified: truthy_(d.verified),
         // privacy: phone_public false হলে নম্বর কখনো পাঠানো হয় না
         phone: pub ? (String(d.phone || '') || null) : null,
@@ -436,7 +464,7 @@ function getRequests_(p) {
   var rank = { critical: 0, urgent: 1, normal: 2 };
   var distFilter = p.district ? normalizeDistrict_(p.district) : null;
   return readRows_('requests')
-    .filter(function (r) { return r.status === 'active' && !requestExpired_(r, now); })
+    .filter(function (r) { return REQUEST_FEED_STATUSES.indexOf(r.status) !== -1 && !requestExpired_(r, now); })
     .filter(function (r) { return !p.group || r.group === p.group; })
     .filter(function (r) { return !p.district || normalizeDistrict_(r.district) === distFilter; })
     .sort(function (a, b) {
@@ -492,14 +520,14 @@ function doPost(e) {
     catch (err) { return json_(fail_('ভুল তথ্য পাঠানো হয়েছে।')); }
     var handlers = {
       registerDonor: registerDonor_, createRequest: createRequest_,
-      fulfillRequest: fulfillRequest_, report: report_,
+      fulfillRequest: fulfillRequest_, updateRequestStatus: updateRequestStatus_, report: report_,
       joinVolunteer: joinVolunteer_, updateDonorAvailability: updateDonorAvailability_,
       myLookup: myLookup_, myUpdateDonor: myUpdateDonor_,
       myUpdateRequest: myUpdateRequest_, myClaim: myClaim_,
       setupAdmin: setupAdmin_, adminLogin: adminLogin_,
       adminChangePassword: adminChangePassword_, adminOverview: adminOverview_,
       adminList: adminList_, adminUpdate: adminUpdate_,
-      adminDelete: adminDelete_, adminResetPin: adminResetPin_,
+      adminDelete: adminDelete_, adminResetPin: adminResetPin_, adminLogs: adminLogs_,
       adminPushSetup: adminPushSetup_, adminPushStatus: adminPushStatus_,
       adminPushTest: adminPushTest_,
       registerFcmToken: registerFcmToken_, deleteFcmToken: deleteFcmToken_,
@@ -560,6 +588,10 @@ function registerDonor_(b) {
   if (!never && b.lastDonation && !last) return fail_('শেষ রক্তদানের তারিখ ঠিকমতো দিন।');
   if (last && last > new Date()) return fail_('শেষ রক্তদানের তারিখ ভবিষ্যতের হতে পারে না।');
 
+  var contactTime = (b.contactTime === undefined || b.contactTime === null || b.contactTime === '')
+    ? 'anytime' : String(b.contactTime);
+  if (CONTACT_TIMES.indexOf(contactTime) === -1) return fail_('যোগাযোগের সময় ঠিকমতো বেছে নিন।');
+
   // push notification পছন্দ (ঐচ্ছিক); group/district না দিলে নিজেরটাই ধরা হয়
   var notify = parseNotify_(b, b.group, district);
   if (notify.error) return fail_(notify.error);
@@ -577,7 +609,8 @@ function registerDonor_(b) {
     never_donated: never, phone_public: truthy_(b.phonePublic), paused: false,
     status: 'active', code: code, report_count: 0,
     dob: dob, pin_hash: pinHash, pin_salt: pinSalt, verified: false, updated_at: nowIso,
-    notify_enabled: notify.enabled, notify_group: notify.group, notify_district: notify.district
+    notify_enabled: notify.enabled, notify_group: notify.group, notify_district: notify.district,
+    last_confirmed_at: nowIso, contact_time: contactTime
   });
   return { ok: true, id: id, code: code };
 }
@@ -738,8 +771,34 @@ function updateDonorAvailability_(b) {
   if (b.paused !== undefined && b.paused !== null) {
     setCell_('donors', d._row, 'paused', truthy_(b.paused));
   }
+  if (b.contactTime !== undefined && b.contactTime !== null && b.contactTime !== '') {
+    if (CONTACT_TIMES.indexOf(b.contactTime) === -1) return fail_('যোগাযোগের সময় ঠিকমতো বেছে নিন।');
+    setCell_('donors', d._row, 'contact_time', b.contactTime);
+  }
+  if (truthy_(b.confirmAvailable)) {
+    // "এখনো প্রস্তুত আছি" — নিশ্চিতের সময় আপডেট + বিরতি তুলে নেওয়া
+    setCell_('donors', d._row, 'last_confirmed_at', new Date().toISOString());
+    setCell_('donors', d._row, 'paused', false);
+  }
   setCell_('donors', d._row, 'updated_at', new Date().toISOString());
   return { ok: true };
+}
+
+/** আবেদনের ধাপ বদলানো: owner (গোপন code / নাম+dob+PIN) অথবা admin token */
+function updateRequestStatus_(b) {
+  var r = findById_('requests', b.id);
+  if (!r) return fail_('অনুরোধটি পাওয়া যায়নি।');
+  var isAdmin = !!(b.token && adminAuth_(b.token));
+  if (!isAdmin && !authMatches_(r, 'request', b)) return fail_('তথ্য মিলছে না।');
+  var status = String(b.status || '');
+  if (REQUEST_STATUSES.indexOf(status) === -1) {
+    return fail_('সঠিক অবস্থা বেছে নিন (active/donor_found/donor_on_way/fulfilled/cancelled)।');
+  }
+  if (r.status === 'hidden' && !isAdmin) return fail_('এই আবেদনটি এখন বদলানো যাবে না।');
+  setCell_('requests', r._row, 'status', status);
+  setCell_('requests', r._row, 'updated_at', new Date().toISOString());
+  if (isAdmin) logAdmin_('updateRequestStatus', 'requests', b.id, 'status: ' + r.status + ' → ' + status);
+  return { ok: true, status: status, record: requestRecord_(findById_('requests', b.id)) };
 }
 
 function report_(b) {
@@ -793,6 +852,8 @@ function donorRecord_(d) {
     notifyEnabled: truthy_(d.notify_enabled),
     notifyGroup: String(d.notify_group || ''),
     notifyDistrict: normalizeDistrict_(d.notify_district) || String(d.notify_district || ''),
+    lastConfirmedAt: iso_(d.last_confirmed_at),
+    contactTime: CONTACT_TIMES.indexOf(d.contact_time) !== -1 ? d.contact_time : '',
     status: String(d.status || ''),
     createdAt: iso_(d.created_at), updatedAt: iso_(d.updated_at)
   };
@@ -897,6 +958,15 @@ function myUpdateDonor_(b) {
       }
     }
   }
+  if (f.contactTime !== undefined) {
+    if (f.contactTime === '' || f.contactTime === null) u.contact_time = '';
+    else if (CONTACT_TIMES.indexOf(f.contactTime) === -1) return fail_('যোগাযোগের সময় ঠিকমতো বেছে নিন।');
+    else u.contact_time = f.contactTime;
+  }
+  if (truthy_(f.confirmAvailable)) {
+    u.last_confirmed_at = new Date().toISOString();
+    u.paused = false;
+  }
   var notify = parseNotify_(f, null, null);
   if (notify.error) return fail_(notify.error);
   if (notify.enabled !== undefined) u.notify_enabled = notify.enabled;
@@ -957,8 +1027,8 @@ function myUpdateRequest_(b) {
   }
   if (f.hidePatientName !== undefined) u.hide_patient_name = truthy_(f.hidePatientName);
   if (f.status !== undefined) {
-    if (f.status !== 'active' && f.status !== 'fulfilled') {
-      return fail_('status শুধু active বা fulfilled হতে পারে।');
+    if (REQUEST_STATUSES.indexOf(f.status) === -1) {
+      return fail_('সঠিক অবস্থা বেছে নিন (active/donor_found/donor_on_way/fulfilled/cancelled)।');
     }
     u.status = f.status;
   }
@@ -989,6 +1059,33 @@ function myClaim_(b) {
   setCell_(tab, row._row, 'updated_at', new Date().toISOString());
   rlClear_(key);
   return { ok: true, type: b.type, record: ownRecord_(b.type, findById_(tab, b.id)) };
+}
+
+// ---------- Admin activity log (v7) ----------
+/** admin-এর গুরুত্বপূর্ণ কাজ admin_logs tab-এ লেখা; ব্যর্থ হলে মূল কাজ আটকাবে না */
+function logAdmin_(action, tab, targetId, detail) {
+  try {
+    appendObj_('admin_logs', {
+      id: makeId_(), created_at: new Date().toISOString(),
+      action: clean_(action, 60), tab: clean_(tab, 40),
+      target_id: clean_(targetId, 60), detail: clean_(detail, 300)
+    });
+  } catch (e) { /* log ব্যর্থ হলেও admin-এর কাজ সফল থাকবে */ }
+}
+function recentAdminLogs_(limit) {
+  return readRows_('admin_logs').slice(-(limit || 20)).reverse().map(function (r) {
+    return {
+      id: String(r.id || ''), createdAt: iso_(r.created_at),
+      action: String(r.action || ''), tab: String(r.tab || ''),
+      targetId: String(r.target_id || ''), detail: String(r.detail || '')
+    };
+  });
+}
+function adminLogs_(b) {
+  if (!adminAuth_(b.token)) return fail_('Admin session মেয়াদ শেষ বা ভুল। আবার login করুন।');
+  var limit = parseInt(b.limit, 10);
+  if (isNaN(limit) || limit < 1 || limit > 100) limit = 50;
+  return { ok: true, logs: recentAdminLogs_(limit) };
 }
 
 // ---------- Admin ----------
@@ -1065,6 +1162,7 @@ function adminChangePassword_(b) {
   // বর্তমান session রেখে বাকি সব session বাতিল
   var h = hashSecret_('admin-session', String(b.token));
   saveAdminSessions_(adminSessions_().filter(function (s) { return s.h === h; }));
+  logAdmin_('adminChangePassword', '', '', 'Admin password বদলানো হয়েছে');
   return { ok: true };
 }
 
@@ -1099,7 +1197,31 @@ function adminOverview_(b) {
       .filter(function (p) { return counts[p] > 1; })
       .map(function (p) { return { phone: p, count: counts[p], kind: kind }; });
   }
+  // v7: একই ফোন+গ্রুপ+হাসপাতালের ৪৮ ঘণ্টার মধ্যে একাধিক সক্রিয় আবেদন = সম্ভাব্য duplicate
+  var cutoff48 = Date.now() - 48 * 3600000;
+  var reqGroups = {};
+  requests.forEach(function (r) {
+    if (REQUEST_FEED_STATUSES.indexOf(r.status) === -1) return;
+    var c = parseDate_(r.created_at);
+    if (!c || c.getTime() < cutoff48) return;
+    var key = String(r.phone || '').trim() + '|' + String(r.group || '') + '|' +
+      String(r.hospital || '').replace(/\s+/g, ' ').trim().toLowerCase();
+    if (!reqGroups[key]) reqGroups[key] = [];
+    reqGroups[key].push(r);
+  });
+  var requestDuplicates = Object.keys(reqGroups)
+    .filter(function (k) { return reqGroups[k].length > 1; })
+    .map(function (k) {
+      var rows = reqGroups[k];
+      return {
+        phone: String(rows[0].phone || ''), group: String(rows[0].group || ''),
+        hospital: String(rows[0].hospital || ''), count: rows.length,
+        kind: 'request_duplicate',
+        ids: rows.map(function (r) { return String(r.id); })
+      };
+    });
   var duplicates = dupPhones(donors, 'donor').concat(dupPhones(requests, 'request'))
+    .concat(requestDuplicates)
     .sort(function (a, b2) { return b2.count - a.count || a.phone.localeCompare(b2.phone); });
   return {
     ok: true,
@@ -1112,15 +1234,19 @@ function adminOverview_(b) {
       },
       requests: {
         total: requests.length,
-        active: requests.filter(function (r) { return r.status === 'active'; }).length,
+        active: requests.filter(function (r) { return REQUEST_FEED_STATUSES.indexOf(r.status) !== -1; }).length,
+        donorFound: requests.filter(function (r) { return r.status === 'donor_found'; }).length,
+        donorOnWay: requests.filter(function (r) { return r.status === 'donor_on_way'; }).length,
         fulfilled: requests.filter(function (r) { return r.status === 'fulfilled'; }).length,
+        cancelled: requests.filter(function (r) { return r.status === 'cancelled'; }).length,
         hidden: requests.filter(function (r) { return r.status === 'hidden'; }).length
       },
       volunteers: volunteers.length,
       reports: reports.length
     },
     duplicates: duplicates,
-    recentReports: reports.slice(-20).reverse().map(function (r) { return adminRow_('reports', r); })
+    recentReports: reports.slice(-20).reverse().map(function (r) { return adminRow_('reports', r); }),
+    recentLogs: recentAdminLogs_(20)
   };
 }
 
@@ -1134,14 +1260,14 @@ function adminList_(b) {
 }
 
 var ADMIN_FIELDS = {
-  donors: ['name','group','district','area','phone','whatsapp','gender','dob','weight','last_donation','never_donated','phone_public','paused','status','verified','notify_enabled','notify_group','notify_district'],
+  donors: ['name','group','district','area','phone','whatsapp','gender','dob','weight','last_donation','never_donated','phone_public','paused','status','verified','notify_enabled','notify_group','notify_district','contact_time','last_confirmed_at'],
   requests: ['patient_name','hide_patient_name','problem','group','bags','hospital','district','area','needed_at','urgency','contact_name','phone','relation','note','status','source','source_text','hemoglobin','needed_time_text'],
   volunteers: ['name','district','phone','interest','camp_interest','note','status'],
   reports: ['reason']
 };
 var ADMIN_STATUS = {
   donors: ['active', 'hidden'],
-  requests: ['active', 'fulfilled', 'hidden'],
+  requests: ['active', 'donor_found', 'donor_on_way', 'fulfilled', 'cancelled', 'hidden'],
   volunteers: ['active', 'hidden'],
   reports: []
 };
@@ -1179,6 +1305,10 @@ function adminUpdate_(b) {
         u[col] = normalizeDistrict_(v);
         if (!u[col]) return fail_('সঠিক জেলা বেছে নিন।');
       }
+    } else if (col === 'contact_time') {
+      if (v === '' || v === null) u[col] = '';
+      else if (CONTACT_TIMES.indexOf(v) === -1) return fail_('যোগাযোগের সময় ঠিকমতো বেছে নিন।');
+      else u[col] = v;
     } else if (col === 'source') {
       if (REQUEST_SOURCES.indexOf(v) === -1) return fail_('সঠিক source বেছে নিন।');
       u[col] = v;
@@ -1215,7 +1345,7 @@ function adminUpdate_(b) {
     } else if (col === 'status') {
       if (ADMIN_STATUS[b.tab].indexOf(v) === -1) return fail_('সঠিক status বেছে নিন।');
       u[col] = v;
-    } else if (col === 'last_donation' || col === 'needed_at') {
+    } else if (col === 'last_donation' || col === 'needed_at' || col === 'last_confirmed_at') {
       if (v === '' || v === null) u[col] = '';
       else {
         var dt = parseDate_(v);
@@ -1237,6 +1367,13 @@ function adminUpdate_(b) {
   if (HEADERS[b.tab].indexOf('updated_at') !== -1) {
     setCell_(b.tab, row._row, 'updated_at', new Date().toISOString());
   }
+  var changed = Object.keys(u);
+  if (changed.length) {
+    var detail = 'বদলানো field: ' + changed.join(', ');
+    if (u.verified !== undefined) detail += ' · verified=' + u.verified;
+    if (u.status !== undefined) detail += ' · status: ' + row.status + ' → ' + u.status;
+    logAdmin_('adminUpdate', b.tab, b.id, detail);
+  }
   return { ok: true, row: adminRow_(b.tab, findById_(b.tab, b.id)) };
 }
 
@@ -1246,6 +1383,8 @@ function adminDelete_(b) {
   var row = findById_(b.tab, b.id);
   if (!row) return fail_('তথ্যটি পাওয়া যায়নি।');
   ss_().getSheetByName(b.tab).deleteRow(row._row);
+  logAdmin_('adminDelete', b.tab, b.id,
+    'মুছে ফেলা হয়েছে: ' + clean_(row.name || row.contact_name || row.hospital || '', 80));
   return { ok: true };
 }
 
@@ -1267,6 +1406,7 @@ function adminResetPin_(b) {
   }
   setCell_(tab, row._row, 'updated_at', new Date().toISOString());
   rlClear_(rlKey_('myClaim', b.type + ':' + String(b.id || '')));
+  logAdmin_('adminResetPin', tab, b.id, 'PIN reset করা হয়েছে');
   return { ok: true };
 }
 
@@ -1371,6 +1511,7 @@ function adminPushSetup_(b) {
   props_().setProperty('ONESIGNAL_APP_ID', appId);
   var restKey = String(b.restKey == null ? '' : b.restKey).trim();
   if (restKey) props_().setProperty('ONESIGNAL_REST_KEY', restKey); // খালি হলে আগেরটাই থাকে
+  logAdmin_('adminPushSetup', '', '', 'OneSignal push setup সংরক্ষণ করা হয়েছে');
   return { ok: true, configured: pushConfigured_(), appId: pushAppId_() };
 }
 
@@ -1490,6 +1631,7 @@ function adminFcmSetup_(b) {
   p.setProperty('FCM_PRIVATE_KEY', key);
   p.setProperty('FCM_PROJECT_ID', projectId);
   try { CacheService.getScriptCache().remove('fcm_access_token'); } catch (e) {}
+  logAdmin_('adminFcmSetup', '', '', 'Firebase (FCM) setup সংরক্ষণ করা হয়েছে · project: ' + projectId);
   return { ok: true, configured: fcmConfigured_(), projectId: projectId };
 }
 
@@ -1661,4 +1803,47 @@ function sendFcmForRequest_(req) {
       sendFcmToRows_(parts[1], '🩸 জরুরি রক্তের আবেদন', body, data, false);
     } catch (e) {}
   } catch (e) { /* FCM ব্যর্থ হলে আবেদন তৈরি ব্যর্থ হবে না */ }
+}
+
+// ---------- স্বয়ংক্রিয় backup (v7) ----------
+// dailyBackup(): spreadsheet-এর তারিখসহ copy Drive-এ রাখে, ১৪ দিনের পুরনো
+// backup trash-এ পাঠায়। setupBackupTrigger() একবার চালালে প্রতিদিনের trigger
+// বসবে (Drive permission চাইলে Allow দিতে হবে)।
+var BACKUP_PREFIX = 'রক্তদাতা বন্ধু backup ';
+var BACKUP_KEEP_DAYS = 14;
+
+function backupName_(date) {
+  var y = date.getFullYear();
+  var m = String(date.getMonth() + 1).padStart(2, '0');
+  var d = String(date.getDate()).padStart(2, '0');
+  return BACKUP_PREFIX + y + '-' + m + '-' + d;
+}
+
+function dailyBackup() {
+  var ss = ss_();
+  var file = DriveApp.getFileById(ss.getId());
+  var copy = file.makeCopy(backupName_(new Date()));
+  // পুরনো backup পরিষ্কার: নামে prefix থাকা ও ১৪ দিনের বেশি পুরনো ফাইল trash-এ
+  var cutoff = Date.now() - BACKUP_KEEP_DAYS * 86400000;
+  var trashed = 0;
+  var files = DriveApp.searchFiles(
+    "name contains '" + BACKUP_PREFIX.trim() + "' and trashed = false");
+  while (files.hasNext()) {
+    var f = files.next();
+    if (f.getId() === copy.getId()) continue;
+    if (f.getName().indexOf(BACKUP_PREFIX) !== 0) continue;
+    if (f.getDateCreated().getTime() < cutoff) { f.setTrashed(true); trashed++; }
+  }
+  Logger.log('backup তৈরি: ' + copy.getName() + ' · পুরনো backup trash: ' + trashed);
+  return { ok: true, name: copy.getName(), trashed: trashed };
+}
+
+/** একবার চালালেই প্রতিদিন ভোর ~৩টায় dailyBackup চলবে; পুরনো একই trigger সরিয়ে দেয় */
+function setupBackupTrigger() {
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === 'dailyBackup') ScriptApp.deleteTrigger(t);
+  });
+  ScriptApp.newTrigger('dailyBackup').timeBased().everyDays(1).atHour(3).create();
+  Logger.log('daily backup trigger বসানো হয়েছে (প্রতিদিন ভোর ~৩টা)।');
+  return { ok: true };
 }

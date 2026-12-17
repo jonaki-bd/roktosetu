@@ -212,6 +212,17 @@ html[data-theme="dark"] .btn.call{color:#04222A}
 .badge.normal{background:var(--surface2);color:var(--muted);border:1px solid var(--border)}
 .badge.ready{background:var(--green-bg);color:var(--green);border:1px solid var(--border)}
 .badge.wait{background:var(--amber-bg);color:var(--amber);border:1px solid var(--border)}
+.badge.stage{background:var(--teal-bg);color:var(--teal);border:1px solid var(--border)}
+.status-steps{display:flex;gap:4px;margin:10px 0 2px}
+.status-steps .seg{flex:1;height:5px;border-radius:99px;background:var(--border)}
+.status-steps .seg.done{background:var(--teal)}
+.status-steps .seg.now{background:var(--cta)}
+.status-lbl{font-size:12.5px;color:var(--muted);margin:2px 0 0}
+.status-lbl b{color:var(--teal)}
+.poster-img{width:100%;height:auto;border-radius:14px;border:1px solid var(--border);display:block}
+.admin-log{margin:0;padding:0;list-style:none}
+.admin-log li{padding:8px 0;border-bottom:1px solid var(--border);font-size:13.5px;line-height:1.55;overflow-wrap:anywhere}
+.admin-log li:last-child{border-bottom:none}
 .meta{color:var(--muted);font-size:14px;line-height:1.55;margin:3px 0;display:flex;gap:7px;align-items:flex-start}
 .meta>span{min-width:0;overflow-wrap:anywhere}
 .meta .ic{width:17px;height:17px;margin-top:3px;color:var(--red)}
@@ -785,6 +796,7 @@ input.missing-field,select.missing-field{border-color:var(--red)!important;
     <div class="view-head"><h2>রক্তদাতা খুঁজুন</h2>
       <p class="lead">গ্রুপ, জেলা ও এলাকা দিয়ে প্রস্তুত দাতা খুঁজুন। প্রস্তুত দাতারা তালিকার আগে থাকেন।</p></div>
     <div class="filter-bar">
+      <div class="chip-row" id="areaQuickChips" role="group" aria-label="এলাকা অনুযায়ী দ্রুত খোঁজা" style="margin-bottom:8px"></div>
       <div class="chip-row" id="donorChips" role="group" aria-label="রক্তের গ্রুপ ফিল্টার"></div>
       <div class="filter-row">
         <div id="donorDistrictBox"></div>
@@ -1508,14 +1520,124 @@ function skeletonHtml(n){
   var one='<div class="skel"><div class="bar" style="width:42%"></div><div class="bar" style="width:78%"></div><div class="bar" style="width:60%"></div><div class="bar" style="width:88%;margin:0"></div></div>';
   return '<div class="grid">'+Array(n||4).fill(one).join("")+'</div>';
 }
+var SITE_URL="https://jonaki-bd.github.io/roktosetu/";
+var REQ_STATUS={
+  active:["দাতা খোঁজা হচ্ছে",0], donor_found:["দাতা পাওয়া গেছে",1],
+  donor_on_way:["দাতা হাসপাতালে যাচ্ছেন",2], fulfilled:["সম্পন্ন হয়েছে",3],
+  cancelled:["বাতিল করা হয়েছে",-1], hidden:["লুকানো",-1]
+};
+var REQ_STEPS=["খোঁজা হচ্ছে","পাওয়া গেছে","যাচ্ছেন","সম্পন্ন"];
+function statusStepsHtml(r){
+  var st=REQ_STATUS[r.status]||REQ_STATUS.active;
+  if(st[1]<0) return '<p class="status-lbl"><b>'+escapeHtml(st[0])+'</b></p>';
+  var segs=REQ_STEPS.map(function(_,i){
+    return '<span class="seg'+(i<st[1]?" done":i===st[1]?" now":"")+'"></span>';
+  }).join("");
+  return '<div class="status-steps" aria-hidden="true">'+segs+'</div>'+
+    '<p class="status-lbl">অবস্থা: <b>'+escapeHtml(st[0])+'</b></p>';
+}
+var CONTACT_TIME_LBL={anytime:"যেকোনো সময় ফোন করা যাবে",daytime:"সকাল ৯টা–রাত ৯টা ফোন করুন",
+  urgent_only:"শুধু জরুরি হলে ফোন করুন"};
 function sosText(r){
+  var st=REQ_STATUS[r.status];
   return ["🩸 জরুরি রক্ত দরকার: "+r.group+" ("+toBn(r.bags||1)+" ব্যাগ)",
-    "🏥 "+(r.hospital||"")+", "+(r.area||"")+", "+(r.district||""),
+    "🏥 হাসপাতাল: "+(r.hospital||""),
+    "📍 এলাকা: "+[r.area,r.district].filter(Boolean).join(", "),
     r.problem?"কারণ: "+r.problem:"",
     r.hemoglobin?"হিমোগ্লোবিন: "+r.hemoglobin:"",
     r.neededAt?"কখন: "+fmtDate(r.neededAt)+" ("+relTime(r.neededAt)+")"+(r.neededTimeText?" · "+r.neededTimeText:""):(r.neededTimeText?"কখন: "+r.neededTimeText:""),
+    (st&&st[1]>0&&st[1]<3)?"অবস্থা: "+st[0]:"",
     "📞 যোগাযোগ: "+(r.contactName||"")+" — "+(r.phone||""),
-    "রক্ত সম্পূর্ণ ফ্রি। — ওসমানীনগর রক্তদাতা বন্ধু"].filter(Boolean).join("\n");
+    "রক্ত সম্পূর্ণ ফ্রি। কেউ টাকা চাইলে দেবেন না।",
+    "— ওসমানীনগর রক্তদাতা বন্ধু\n"+SITE_URL].filter(Boolean).join("\n");
+}
+/* Canvas পোস্টার: ছবি বানিয়ে preview + download/share */
+function wrapCanvasText(ctx,text,maxWidth){
+  var words=String(text||"").split(/\s+/).filter(Boolean), lines=[], line="";
+  words.forEach(function(w){
+    var test=line?line+" "+w:w;
+    if(ctx.measureText(test).width>maxWidth&&line){ lines.push(line); line=w; }
+    else line=test;
+  });
+  if(line) lines.push(line);
+  return lines.length?lines:[""];
+}
+function fitCanvasLine(ctx,text,maxWidth){
+  var t=String(text||"");
+  if(ctx.measureText(t).width<=maxWidth) return t;
+  while(t.length>1&&ctx.measureText(t+"…").width>maxWidth) t=t.slice(0,-1);
+  return t+"…";
+}
+function makePosterCanvas(r){
+  var W=1080,H=1350,c=document.createElement("canvas"); c.width=W; c.height=H;
+  var x=c.getContext("2d"), F='"Noto Sans Bengali","Hind Siliguri",sans-serif';
+  x.fillStyle="#FFFBF9"; x.fillRect(0,0,W,H);
+  x.fillStyle="#B30D28"; x.fillRect(0,0,W,190);
+  x.fillStyle="#fff"; x.textAlign="center";
+  x.font="800 62px "+F; x.fillText("জরুরি রক্ত দরকার",W/2,98);
+  x.font="600 37px "+F; x.fillText("ওসমানীনগর রক্তদাতা বন্ধু",W/2,155);
+  // বড় রক্তের ফোঁটা + গ্রুপ
+  x.save(); x.translate(W/2,455);
+  x.beginPath();
+  x.moveTo(0,-215);
+  x.bezierCurveTo(112,-75,178,8,178,98);
+  x.bezierCurveTo(178,200,98,265,0,265);
+  x.bezierCurveTo(-98,265,-178,200,-178,98);
+  x.bezierCurveTo(-178,8,-112,-75,0,-215);
+  x.closePath(); x.fillStyle="#B30D28"; x.fill();
+  x.fillStyle="#fff"; x.font="800 140px "+F;
+  x.fillText(r.group||"?",0,140);
+  x.font="700 50px "+F;
+  x.fillText(toBn(r.bags||1)+" ব্যাগ",0,215);
+  x.restore();
+  var y=795;
+  function line(text,size,weight,color,gap){
+    x.fillStyle=color||"#1A1D26"; x.font=(weight||600)+" "+size+"px "+F;
+    x.fillText(fitCanvasLine(x,text,W-130),W/2,y);
+    y+=size*1.35+(gap==null?10:gap);
+  }
+  line(r.hospital||"",54,800);
+  line([r.area,r.district].filter(Boolean).join(", "),44,600,"#5C6270");
+  if(r.problem) line(r.problem,40,600,"#5C6270");
+  if(r.neededAt||r.neededTimeText)
+    line("কখন: "+(r.neededAt?fmtDay(r.neededAt):"")+(r.neededTimeText?" · "+r.neededTimeText:""),40,700,"#8A5A00");
+  y+=6;
+  x.fillStyle="#E7F4EC";
+  x.beginPath();
+  if(x.roundRect) x.roundRect(90,y-52,W-180,150,36); else x.rect(90,y-52,W-180,150);
+  x.fill();
+  x.fillStyle="#137333"; x.font="700 44px "+F;
+  x.fillText(fitCanvasLine(x,"যোগাযোগ: "+(r.contactName||""),W-220),W/2,y+6);
+  x.font="800 68px "+F;
+  x.fillText(r.phone||"",W/2,y+82);
+  y+=150;
+  line("রক্ত সম্পূর্ণ ফ্রি · তুচ্ছ নয় রক্তদান, বাঁচতে পারে একটি প্রাণ",35,600,"#5C6270",2);
+  line(SITE_URL.replace("https://",""),33,700,"#B30D28",0);
+  return c;
+}
+function openPoster(r){
+  var canvas=makePosterCanvas(r);
+  canvas.toBlob(function(blob){
+    if(!blob){ toast("পোস্টার বানানো যায়নি"); return; }
+    var url=URL.createObjectURL(blob);
+    var fileName="roktodana-"+String(r.group||"blood").replace("+","plus").replace("-","minus")+".png";
+    openGeneric("শেয়ার পোস্টার",
+      '<img class="poster-img" src="'+url+'" alt="রক্তের আবেদনের পোস্টার">'+
+      '<div class="card-actions" style="margin-top:14px">'+
+      '<a class="btn small primary" href="'+url+'" download="'+fileName+'">'+icon("download")+'ছবি download করুন</a>'+
+      '<button type="button" class="btn small" id="posterShare">'+icon("share")+'শেয়ার করুন</button></div>'+
+      '<p class="muted small" style="margin-top:10px">ছবিটি WhatsApp/Facebook-এ শেয়ার করলে বেশি মানুষের কাছে পৌঁছাবে।</p>');
+    var sb=$("posterShare");
+    if(sb) sb.addEventListener("click",function(){
+      var file=null;
+      try{ file=new File([blob],fileName,{type:"image/png"}); }catch(e){}
+      if(file&&navigator.canShare&&navigator.canShare({files:[file]})){
+        navigator.share({files:[file],title:"জরুরি রক্ত দরকার",text:sosText(r)}).catch(function(){});
+      }else if(navigator.share){
+        navigator.share({title:"জরুরি রক্ত দরকার",text:sosText(r),url:SITE_URL}).catch(function(){});
+      }else copyText(sosText(r),"লেখা কপি হয়েছে ✓ — ছবিটি download করে শেয়ার করুন");
+    });
+  },"image/png");
 }
 function requestCard(r){
   var u=URGENCY[r.urgency]||URGENCY.normal;
@@ -1523,16 +1645,19 @@ function requestCard(r){
   var wa=r.whatsapp?normalizePhone(r.whatsapp):phone;
   var srcBadge=r.source==="whatsapp"?'<span class="badge source">WhatsApp থেকে</span>'
     :r.source==="screenshot"?'<span class="badge source">স্ক্রিনশট থেকে</span>':"";
+  var stInfo=REQ_STATUS[r.status]||REQ_STATUS.active;
+  var statusBadge=stInfo[1]>0?'<span class="badge stage">'+escapeHtml(stInfo[0])+'</span>':"";
   var place=[r.area,r.district].filter(Boolean).join(", ");
   var html='<article class="card req-card hoverable"><div class="card-top">'+
     '<div class="drop-badge">'+escapeHtml(r.group||"?")+'<small>'+toBn(r.bags||1)+' ব্যাগ</small></div>'+
-    '<div style="min-width:0"><span class="badge-row"><span class="badge '+u[1]+'">'+u[0]+'</span>'+srcBadge+'</span>'+
+    '<div style="min-width:0"><span class="badge-row"><span class="badge '+u[1]+'">'+u[0]+'</span>'+statusBadge+srcBadge+'</span>'+
     '<p class="meta" style="margin-top:9px">'+icon("hospital")+'<span><b style="color:var(--text)">'+escapeHtml(r.hospital||"")+'</b>'+(place?'<br>'+escapeHtml(place):'')+'</span></p>'+
     (r.neededAt?'<p class="meta">'+icon("clock")+'<span>দরকার: '+escapeHtml(fmtDate(r.neededAt))+' · <span class="countdown">'+escapeHtml(relTime(r.neededAt))+'</span>'+(r.neededTimeText?' · '+escapeHtml(r.neededTimeText):'')+'</span></p>'
       :(r.neededTimeText?'<p class="meta">'+icon("clock")+'<span>দরকার: '+escapeHtml(r.neededTimeText)+'</span></p>':''))+
     (r.hemoglobin?'<p class="meta">'+icon("drop")+'<span>হিমোগ্লোবিন: '+escapeHtml(r.hemoglobin)+'</span></p>':'')+
     '</div></div>'+
-    '<p style="margin:0">'+(r.patientName?("রোগী: "+escapeHtml(r.patientName)+" · "):"")+escapeHtml(r.problem||"")+'</p>'+
+    statusStepsHtml(r)+
+    '<p style="margin:6px 0 0">'+(r.patientName?("রোগী: "+escapeHtml(r.patientName)+" · "):"")+escapeHtml(r.problem||"")+'</p>'+
     (r.note?'<p class="meta">'+icon("note")+'<span>'+escapeHtml(r.note)+'</span></p>':'')+
     '<p class="meta">'+icon("user")+'<span>যোগাযোগ: '+escapeHtml(r.contactName||"নিচের নম্বরে ফোন করুন")+(r.relation&&r.relation!=="অন্যান্য"?" ("+escapeHtml(r.relation)+")":"")+'</span></p>'+
     '<div class="card-actions">';
@@ -1544,7 +1669,8 @@ function requestCard(r){
         '<div class="card-actions" data-share-row="'+escapeHtml(r.id)+'" hidden>'+
         '<a class="btn small" target="_blank" rel="noopener" href="https://wa.me/?text='+encodeURIComponent(sosText(r))+'">WhatsApp-এ শেয়ার</a>'+
         '<a class="btn small" target="_blank" rel="noopener" href="https://www.facebook.com/sharer/sharer.php?u='+encodeURIComponent(location.href)+'&quote='+encodeURIComponent(sosText(r))+'">Facebook-এ শেয়ার</a>'+
-        '<button type="button" class="btn small" data-copy-sos="'+escapeHtml(r.id)+'">'+icon("copy")+'SOS লেখা কপি</button>'+
+        '<button type="button" class="btn small" data-copy-sos="'+escapeHtml(r.id)+'">'+icon("copy")+'লেখা copy করুন</button>'+
+        '<button type="button" class="btn small" data-poster="'+escapeHtml(r.id)+'">'+icon("download")+'পোস্টার বানান</button>'+
         '</div></article>';
   return html;
 }
@@ -1564,6 +1690,8 @@ function donorCard(d){
     (d.verified?'<span class="badge verified">'+icon("check")+'যাচাইকৃত</span>':'')+'</div>'+
     '<p class="meta">'+icon("pin")+'<span>'+escapeHtml(d.area||"")+', '+escapeHtml(d.district||"")+'</span></p>'+
     status+
+    (d.lastConfirmedAt?'<p class="meta" style="margin-top:7px">'+icon("check")+'<span>শেষ নিশ্চিত: '+escapeHtml(relTime(d.lastConfirmedAt))+'</span></p>':'')+
+    (d.contactTime&&CONTACT_TIME_LBL[d.contactTime]?'<p class="meta">'+icon("clock")+'<span>'+escapeHtml(CONTACT_TIME_LBL[d.contactTime])+'</span></p>':'')+
     (d.lastDonation?'<p class="meta" style="margin-top:7px">'+icon("drop")+'<span>শেষ দান: '+escapeHtml(fmtDay(d.lastDonation))+'</span></p>':'')+
     '</div></div><div class="card-actions">';
   if(phone){
@@ -1584,11 +1712,15 @@ function bindCardActions(box,getList){
     if(repD){ openReport("donor",repD.getAttribute("data-report-donor")); return; }
     var shareBtn=e.target.closest("[data-share]");
     var copyBtn=e.target.closest("[data-copy-sos]");
-    var id=shareBtn?shareBtn.getAttribute("data-share"):(copyBtn?copyBtn.getAttribute("data-copy-sos"):null);
+    var posterBtn=e.target.closest("[data-poster]");
+    var id=shareBtn?shareBtn.getAttribute("data-share")
+      :(copyBtn?copyBtn.getAttribute("data-copy-sos")
+      :(posterBtn?posterBtn.getAttribute("data-poster"):null));
     if(!id) return;
     var r=getList().filter(function(x){return String(x.id)===String(id);})[0];
     if(!r) return;
-    if(copyBtn){ copyText(sosText(r),"SOS লেখা কপি হয়েছে ✓"); return; }
+    if(copyBtn){ copyText(sosText(r),"শেয়ারের লেখা কপি হয়েছে ✓"); return; }
+    if(posterBtn){ openPoster(r); return; }
     if(window.RoktoSetuApp&&RoktoSetuApp.share){
       RoktoSetuApp.share(sosText(r)+"\n"+location.href);
       return;
@@ -1646,6 +1778,31 @@ $("reqReload").addEventListener("click",function(){ loadRequests(); loadHomeRequ
 bindCardActions($("requestList"),function(){return currentRequests;});
 bindCardActions($("homeRequests"),function(){return homeRequestsCache||[];});
 
+/* ================= এলাকা-প্রথম খোঁজা (v7) ================= */
+var OSMANINAGAR_AREAS=["ওসমানীনগর","গোয়ালা বাজার","তাজপুর","দয়ামীর","বুরুঙ্গা","সাদিপুর",
+  "উসমানপুর","পশ্চিম পৈলানপুর","পূর্ব পৈলানপুর"];
+function renderAreaQuickChips(){
+  var el=$("areaQuickChips"); if(!el) return;
+  var cur=donorFilter.area==="ওসমানীনগর"&&donorFilter.district==="Sylhet"?"osmaninagar"
+    :donorFilter.district==="Sylhet"&&!donorFilter.area?"sylhet"
+    :(!donorFilter.district&&!donorFilter.area?"all":"");
+  el.innerHTML=[["osmaninagar","📍 ওসমানীনগর"],["sylhet","Sylhet"],["all","সব জেলা"]].map(function(c){
+    return '<button type="button" class="fchip" data-area-quick="'+c[0]+'" aria-pressed="'+(cur===c[0])+'">'+c[1]+'</button>';
+  }).join("");
+  el.querySelectorAll("[data-area-quick]").forEach(function(b){
+    b.addEventListener("click",function(){
+      var k=b.getAttribute("data-area-quick");
+      donorFilter.area=k==="osmaninagar"?"ওসমানীনগর":"";
+      $("donorArea").value=donorFilter.area;
+      var wrap=document.querySelector('[data-dpick="donorDistrict"]');
+      var district=k==="all"?"":"Sylhet";
+      if(wrap&&typeof dpickChoose==="function") dpickChoose(wrap,district);
+      else { donorFilter.district=district; areasCache=null; loadDonors(); }
+      renderAreaQuickChips();
+    });
+  });
+}
+
 /* ================= দাতা তালিকা ================= */
 function renderDonorChips(){ chipRow($("donorChips"),donorFilter.group,function(g){
   donorFilter.group=g; renderDonorChips();
@@ -1655,6 +1812,7 @@ function renderDonorChips(){ chipRow($("donorChips"),donorFilter.group,function(
 function loadDonors(keepList){
   var box=$("donorList");
   renderDonorChips();
+  renderAreaQuickChips();
   if(DEMO){ box.innerHTML=emptyHtml("শীঘ্রই চালু হচ্ছে","দাতার তালিকা এখনো চালু হয়নি। প্রথম দাতা হিসেবে যোগ দিয়ে শুরুটা করুন!"); return; }
   if(!keepList) box.innerHTML=skeletonHtml(4);
   var params={action:"donors",district:donorFilter.district,area:donorFilter.area};
@@ -1700,11 +1858,20 @@ function fetchAreas(){
 function showAreaSuggest(){
   var q=$("donorArea").value.trim().toLowerCase();
   var pool={};
+  // ওসমানীনগরের পরিচিত এলাকা সবার আগে (Sylhet বা সব জেলা হলে)
+  if(!donorFilter.district||donorFilter.district==="Sylhet")
+    OSMANINAGAR_AREAS.forEach(function(a){ pool[a]=1; });
   (areasCache||[]).forEach(function(a){ if(a) pool[a]=1; });
   currentDonors.forEach(function(d){ if(d.area) pool[d.area]=1; });
   var items=Object.keys(pool).filter(function(a){
-    return !q||a.toLowerCase().indexOf(q)!==-1;
-  }).sort().slice(0,8);
+    if(!q) return true;
+    if(a.toLowerCase().indexOf(q)!==-1) return true;
+    return q.indexOf("osman")!==-1&&a==="ওসমানীনগর";
+  }).sort(function(a,b){
+    var ai=OSMANINAGAR_AREAS.indexOf(a), bi=OSMANINAGAR_AREAS.indexOf(b);
+    if(ai!==-1||bi!==-1) return (ai===-1?99:ai)-(bi===-1?99:bi);
+    return a.localeCompare(b);
+  }).slice(0,8);
   var box=$("areaSuggest");
   if(!items.length){ box.hidden=true; return; }
   box.innerHTML=items.map(function(a){
@@ -2059,6 +2226,11 @@ function buildDonorWizard(){
         '<p class="err">সঠিক ১১ ডিজিটের WhatsApp নম্বর দিন (01 দিয়ে শুরু)।</p></div>'+
         '<div class="field"><label class="switch-row"><span class="txt"><b>নম্বর প্রকাশ্যে দেখান</b><br><small class="muted">চালু থাকলে রোগীর পরিবার সরাসরি ফোন/WhatsApp করতে পারবে — জরুরি মুহূর্তে সবচেয়ে দ্রুত। বন্ধ রাখলে নম্বর গোপন থাকবে; সংগঠনের মাধ্যমে যোগাযোগ করা হবে, এতে কিছুটা সময় বেশি লাগতে পারে।</small></span>'+
         '<span class="switch"><input type="checkbox" id="dnPhonePublic" checked><i></i></span></label></div>'+
+        '<div class="field"><label for="dnContactTime">কখন ফোন করা যাবে?</label>'+
+        '<select id="dnContactTime"><option value="anytime">যেকোনো সময়</option>'+
+        '<option value="daytime">সকাল ৯টা–রাত ৯টা</option>'+
+        '<option value="urgent_only">শুধু জরুরি হলে</option></select>'+
+        '<p class="hint">আপনার কার্ডে এটা দেখানো হবে, যাতে অসময়ে ফোন না আসে।</p></div>'+
         '<div class="field"><label class="switch-row"><span class="txt"><b>নতুন আবেদনের নোটিফিকেশন পেতে চাই</b><br><small class="muted">আপনার গ্রুপ ও জেলায় জরুরি আবেদন এলে এই ফোনে alert পাবেন।</small></span>'+
         '<span class="switch"><input type="checkbox" id="dnNotify" checked><i></i></span></label></div>'},
       {title:"স্বাস্থ্য তথ্য",html:
@@ -2098,6 +2270,7 @@ function buildDonorWizard(){
         ["এলাকা",val("dnArea")+", "+val("dnDistrict")],
         ["মোবাইল",normalizePhone(val("dnPhone"))],
         ["নম্বর",checked("dnPhonePublic")?"প্রকাশ্যে দেখানো হবে":"গোপন রাখা হবে"],
+        ["যোগাযোগের সময়",CONTACT_TIME_LBL[val("dnContactTime")]||"যেকোনো সময়"],
         ["লিঙ্গ",gender],
         ["জন্মতারিখ",fmtDay(getDateValue("dnDob"))+" (বয়স "+toBn(ageFromDob(getDateValue("dnDob"))||"—")+" বছর)"],
         ["শেষ দান",checked("dnNever")?"কখনো দিইনি":fmtDay(getDateValue("dnLast"))]
@@ -2113,6 +2286,7 @@ function buildDonorWizard(){
         weight:val("dnWeight")?(parseFloat(val("dnWeight"))||null):null,
         lastDonation:checked("dnNever")?null:getDateValue("dnLast"),
         neverDonated:checked("dnNever"),phonePublic:checked("dnPhonePublic"),consent:true,
+        contactTime:val("dnContactTime")||"anytime",
         notifyEnabled:checked("dnNotify"),notifyGroup:val("dnGroup"),notifyDistrict:val("dnDistrict")};
     },
     onOk:function(res,payload){
@@ -2419,6 +2593,10 @@ function donorEditHtml(rec,px){
     '<div class="field" id="'+px+'WaField"><label for="'+px+'Whatsapp">WhatsApp নম্বর</label><input type="tel" id="'+px+'Whatsapp" inputmode="tel" value="'+escapeHtml(rec.whatsapp||"")+'"></div>'+
     switchHtml(px+"PhonePublic","নম্বর প্রকাশ্যে দেখান","বন্ধ রাখলে নম্বর গোপন থাকবে",!!rec.phonePublic)+
     switchHtml(px+"Paused","সাময়িক বিরতি (এখন যোগাযোগ করবেন না)","",!!rec.paused)+
+    '<div class="field"><label for="'+px+'ContactTime">কখন ফোন করা যাবে?</label><select id="'+px+'ContactTime">'+
+      '<option value="anytime"'+(rec.contactTime!=="daytime"&&rec.contactTime!=="urgent_only"?" selected":"")+'>যেকোনো সময়</option>'+
+      '<option value="daytime"'+(rec.contactTime==="daytime"?" selected":"")+'>সকাল ৯টা–রাত ৯টা</option>'+
+      '<option value="urgent_only"'+(rec.contactTime==="urgent_only"?" selected":"")+'>শুধু জরুরি হলে</option></select></div>'+
     switchHtml(px+"Notify","নতুন আবেদনের নোটিফিকেশন","আপনার গ্রুপ ও জেলায় আবেদন এলে alert পাবেন",!!rec.notifyEnabled)+
     '<input type="hidden" id="'+px+'NotifyGroup" value="'+escapeHtml(rec.notifyGroup||rec.group||"")+'">'+
     dateFieldHtml(px+"Last","শেষ রক্তদানের তারিখ",{kind:"last",value:(rec.lastDonation||"").slice(0,10)})+
@@ -2443,8 +2621,11 @@ function requestEditHtml(rec,px){
       '<option value="urgent"'+(rec.urgency==="urgent"?" selected":"")+'>জরুরি</option>'+
       '<option value="normal"'+(rec.urgency==="normal"?" selected":"")+'>সাধারণ</option></select></div>'+
     '<div class="field"><label for="'+px+'Status">অবস্থা</label><select id="'+px+'Status">'+
-      '<option value="active"'+(rec.status!=="fulfilled"?" selected":"")+'>সক্রিয়</option>'+
-      '<option value="fulfilled"'+(rec.status==="fulfilled"?" selected":"")+'>পূর্ণ হয়েছে</option></select></div>'+
+      [["active","দাতা খোঁজা হচ্ছে"],["donor_found","দাতা পাওয়া গেছে"],
+       ["donor_on_way","দাতা হাসপাতালে যাচ্ছেন"],["fulfilled","সম্পন্ন হয়েছে"],
+       ["cancelled","বাতিল"]].map(function(o){
+        return '<option value="'+o[0]+'"'+(rec.status===o[0]?" selected":"")+'>'+o[1]+'</option>';
+      }).join("")+'</select></div>'+
     '</div>'+
     '<div class="field"><label>কখন দরকার *</label><div class="date-time-row">'+
     '<div class="date-wrap"><input type="text" id="'+px+'Needed" readonly autocomplete="off" placeholder="তারিখ বেছে নিন" data-date-kind="needed" data-date-label="কখন দরকার" data-date-value="'+escapeHtml(needed)+'" value="'+escapeHtml(needed?fmtDay(needed):"")+'">'+
@@ -2460,15 +2641,25 @@ function myCardHtml(entry,i){
   var h='<div class="card my-card" data-my-card="'+escapeHtml(key)+'"><h3>'+icon(entry.type==="donor"?"drop":"list")+escapeHtml(title)+
     (rec&&entry.type==="donor"&&rec.group?'<span class="badge critical" style="animation:none">'+escapeHtml(rec.group)+'</span>':'')+
     (rec&&rec.verified?'<span class="badge verified">'+icon("check")+'যাচাইকৃত</span>':'')+
-    (rec&&entry.type==="request"&&rec.status==="fulfilled"?'<span class="badge ready">পূর্ণ হয়েছে</span>':'')+
+    (rec&&entry.type==="request"&&REQ_STATUS[rec.status]?'<span class="badge '+(rec.status==="fulfilled"?"ready":"stage")+'">'+escapeHtml(REQ_STATUS[rec.status][0])+'</span>':'')+
     (rec&&entry.type==="donor"&&rec.paused?'<span class="badge wait">সাময়িক বিরতিতে</span>':'')+'</h3>'+
     '<p class="meta">'+icon("user")+'<span>'+escapeHtml(entry.name||"")+(entry.dob?' · জন্মতারিখ: '+escapeHtml(fmtDay(entry.dob)):'')+' · আইডি: '+escapeHtml(entry.id)+'</span></p>';
   if(rec){
     if(entry.type==="donor")
-      h+='<div class="card-actions" style="margin-bottom:12px"><button type="button" class="btn small '+(rec.paused?"primary":"")+'" data-my-pause="'+escapeHtml(key)+'">'+
-        (rec.paused?"আবার প্রস্তুত আছি":"সাময়িক বিরতি নিন")+'</button></div>'+donorEditHtml(rec,"myD"+i+"_");
+      h+='<div class="card-actions" style="margin-bottom:12px">'+
+        '<button type="button" class="btn small primary" data-my-confirm="'+escapeHtml(key)+'">'+icon("check")+'এখনো প্রস্তুত আছি</button>'+
+        '<button type="button" class="btn small" data-my-pause="'+escapeHtml(key)+'">'+
+        (rec.paused?"বিরতি তুলুন":"সাময়িক বিরতি নিন")+'</button></div>'+
+        (rec.lastConfirmedAt?'<p class="meta" style="margin:-4px 0 12px">'+icon("check")+'<span>শেষ নিশ্চিত করেছেন: '+escapeHtml(relTime(rec.lastConfirmedAt))+'</span></p>':'')+
+        donorEditHtml(rec,"myD"+i+"_");
     else
-      h+=(rec.status!=="fulfilled"?'<div class="card-actions" style="margin-bottom:12px"><button type="button" class="btn small primary" data-my-fulfill="'+escapeHtml(key)+'">'+icon("check")+'পূর্ণ হয়েছে — আবেদন বন্ধ করুন</button></div>':'')+
+      h+=statusStepsHtml(rec)+
+        (rec.status!=="fulfilled"&&rec.status!=="cancelled"
+          ? '<div class="card-actions" style="margin:12px 0">'+
+            (rec.status==="active"?'<button type="button" class="btn small" data-my-status="donor_found" data-my-status-key="'+escapeHtml(key)+'">দাতা পাওয়া গেছে</button>':'')+
+            (rec.status==="donor_found"?'<button type="button" class="btn small" data-my-status="donor_on_way" data-my-status-key="'+escapeHtml(key)+'">দাতা যাচ্ছেন</button>':'')+
+            '<button type="button" class="btn small primary" data-my-fulfill="'+escapeHtml(key)+'">'+icon("check")+'পূর্ণ হয়েছে — বন্ধ করুন</button></div>'
+          : '')+
         requestEditHtml(rec,"myR"+i+"_");
   }else{
     h+='<p class="lead small">তথ্য দেখতে ও সংশোধন করতে আপনার PIN দিন।</p>'+
@@ -2586,6 +2777,7 @@ function donorFieldsFromForm(px){
     neverDonated:checked(px+"Never"),
     weight:val(px+"Weight")?(parseFloat(val(px+"Weight"))||null):null,
     gender:val(px+"Gender"),
+    contactTime:val(px+"ContactTime")||"anytime",
     notifyEnabled:checked(px+"Notify"),notifyGroup:val(px+"NotifyGroup"),notifyDistrict:val(px+"District")};
 }
 function donorFieldsFromRecord(rec,over){
@@ -2594,6 +2786,7 @@ function donorFieldsFromRecord(rec,over){
     phonePublic:!!rec.phonePublic,paused:!!rec.paused,
     lastDonation:rec.lastDonation?String(rec.lastDonation).slice(0,10):null,
     neverDonated:!!rec.neverDonated,weight:rec.weight||null,gender:rec.gender||"na",
+    contactTime:rec.contactTime||"anytime",
     notifyEnabled:!!rec.notifyEnabled,notifyGroup:rec.notifyGroup||rec.group||"",
     notifyDistrict:rec.notifyDistrict||rec.district||""};
   Object.keys(over||{}).forEach(function(k){ f[k]=over[k]; });
@@ -2625,7 +2818,7 @@ function submitMyUpdate(type,key,fields,btn,doneMsg){
   apiPost({action:action,id:id,name:auth.name,dob:auth.dob,pin:auth.pin,fields:fields}).then(function(res){
     if(res&&res.ok){
       toast(doneMsg||"তথ্য সংরক্ষণ হয়েছে ✓");
-      Object.assign(myLoaded[key]||{},fields);
+      Object.assign(myLoaded[key]||{},fields,res.record||{});
       if(type==="donor"&&fields.name){ auth.name=fields.name; cacheMyRecord(type,id,fields.name,auth.dob); }
       renderMyView();
       loadDonors(); loadRequests(); loadHomeRequests(); loadStats(); loadGroupAvailability();
@@ -2652,11 +2845,35 @@ $("myBox").addEventListener("click",function(e){
     document.querySelectorAll("[data-claim-type]").forEach(function(b){b.setAttribute("aria-pressed",b===ct);}); return; }
   var open=e.target.closest("[data-my-open]");
   if(open){ openMyRecord(open.getAttribute("data-my-open"),open); return; }
+  var confirmBtn=e.target.closest("[data-my-confirm]");
+  if(confirmBtn){
+    var cKey=confirmBtn.getAttribute("data-my-confirm"), cRec=myLoaded[cKey];
+    if(cRec) submitMyUpdate("donor",cKey,donorFieldsFromRecord(cRec,{confirmAvailable:true,paused:false}),
+      confirmBtn,"ধন্যবাদ! প্রস্তুত আছেন বলে নিশ্চিত হলো ✓");
+    return;
+  }
   var pause=e.target.closest("[data-my-pause]");
   if(pause){
     var key=pause.getAttribute("data-my-pause"), rec=myLoaded[key];
     if(rec) submitMyUpdate("donor",key,donorFieldsFromRecord(rec,{paused:!rec.paused}),pause,
       rec.paused?"আপনি আবার প্রস্তুত তালিকায় আছেন ✓":"সাময়িক বিরতি চালু হয়েছে");
+    return;
+  }
+  var stBtn=e.target.closest("[data-my-status]");
+  if(stBtn){
+    var sKey=stBtn.getAttribute("data-my-status-key"), sRec=myLoaded[sKey];
+    var sAuth=myPins[sKey], sStatus=stBtn.getAttribute("data-my-status");
+    if(!sRec||!sAuth){ toast("আগে PIN দিয়ে তথ্য খুলুন"); return; }
+    if(DEMO){ toast(DEMO_MSG); return; }
+    stBtn.disabled=true; stBtn.textContent="হচ্ছে…";
+    apiPost({action:"updateRequestStatus",id:sRec.id,name:sAuth.name,dob:sAuth.dob,pin:sAuth.pin,status:sStatus})
+      .then(function(res){
+        if(res&&res.ok){
+          sRec.status=sStatus;
+          toast("অবস্থা আপডেট হয়েছে: "+(REQ_STATUS[sStatus]?REQ_STATUS[sStatus][0]:sStatus)+" ✓");
+          renderMyView(); loadRequests(); loadHomeRequests(); loadStats();
+        }else{ stBtn.disabled=false; toast((res&&res.error)||"আপডেট করা যায়নি"); renderMyView(); }
+      }).catch(function(){ stBtn.disabled=false; toast("সংযোগে সমস্যা — আবার চেষ্টা করুন"); });
     return;
   }
   var ful=e.target.closest("[data-my-fulfill]");
@@ -2858,7 +3075,11 @@ function loadAdminOverview(){
       h+='<div class="fraud-banner" role="alert" style="margin-bottom:14px">'+icon("warn")+
         '<div><b>সম্ভাব্য ডুপ্লিকেট রেকর্ড: '+toBn(dupCount)+'টি</b>'+
         (Array.isArray(dups)?'<br>'+dups.slice(0,10).map(function(d){
-          return escapeHtml(typeof d==="string"?d:[d.name,d.phone,d.group,d.district].filter(Boolean).join(" · "));
+          if(typeof d==="string") return escapeHtml(d);
+          var label=d.kind==="request_duplicate"?"সম্ভাব্য duplicate আবেদন: "
+            :d.kind==="request"?"একই নম্বরে একাধিক আবেদন: ":"একই নম্বরে একাধিক দাতা: ";
+          return escapeHtml(label+[d.name,d.phone,d.group,d.hospital,d.district].filter(Boolean).join(" · ")+
+            (d.count?" ("+toBn(d.count)+"টি)":""));
         }).join("<br>"):'')+'</div></div>';
     }
     var reps=res.recentReports||[];
@@ -2868,6 +3089,16 @@ function loadAdminOverview(){
           return '<p class="meta">'+icon("flag")+'<span>'+escapeHtml(r.reason||"")+
             ' <span class="muted">('+(r.type==="donor"?"দাতা":"আবেদন")+' · '+escapeHtml(r.createdAt?relTime(r.createdAt):"")+')</span></span></p>';
         }).join("")+'</div>';
+    }
+    var logs=res.recentLogs||[];
+    if(logs.length){
+      h+='<div class="card" style="margin-bottom:14px"><h3 style="margin-bottom:6px">Admin activity log</h3>'+
+        '<ul class="admin-log">'+logs.slice(0,15).map(function(l){
+          return '<li><b>'+escapeHtml(l.action||"")+'</b>'+
+            (l.tab?' · '+escapeHtml(l.tab):'')+
+            (l.detail?' — '+escapeHtml(l.detail):'')+
+            '<br><span class="muted">'+escapeHtml(l.createdAt?relTime(l.createdAt):"")+'</span></li>';
+        }).join("")+'</ul></div>';
     }
     $("adminOverview").innerHTML=h;
   }).catch(function(){
@@ -2957,7 +3188,8 @@ var ADMIN_FIELDS={
     ["phone","মোবাইল","tel"],["whatsapp","WhatsApp","tel"],["gender","লিঙ্গ","gender"],["dob","জন্মতারিখ","dob"],
     ["weight","ওজন (কেজি)","number"],["lastDonation","শেষ রক্তদান","last"],["neverDonated","কখনো দেননি","check"],
     ["whatsappSame","WhatsApp একই নম্বরে","check"],["phonePublic","নম্বর প্রকাশ্য","check"],["paused","সাময়িক বিরতি","check"],
-    ["verified","যাচাইকৃত (verified)","check"],["status","অবস্থা","statusDonor"]],
+    ["verified","যাচাইকৃত (verified)","check"],["contact_time","যোগাযোগের সময়","contactTime"],
+    ["status","অবস্থা","statusDonor"]],
   requests:[["patientName","রোগীর নাম","text"],["hidePatientName","নাম গোপন","check"],["problem","সমস্যা","text"],
     ["group","রক্তের গ্রুপ","group"],["bags","ব্যাগ","number"],["hospital","হাসপাতাল","text"],["district","জেলা","district"],
     ["area","উপজেলা / এলাকা","text"],["neededAt","কখন দরকার","needed"],["urgency","জরুরিত্ব","urgency"],
@@ -2988,7 +3220,9 @@ function adminFieldHtml(def,rec){
   else if(type==="urgency") opts=[["critical","অতি জরুরি"],["urgent","জরুরি"],["normal","সাধারণ"]];
   else if(type==="interest") opts=[["coordination","সমন্বয়"],["camp","ক্যাম্প আয়োজন"],["promotion","প্রচার"]];
   else if(type==="statusDonor") opts=[["active","active"],["hidden","hidden"]];
-  else if(type==="statusRequest") opts=[["active","active"],["fulfilled","fulfilled"],["hidden","hidden"]];
+  else if(type==="contactTime") opts=[["anytime","যেকোনো সময়"],["daytime","সকাল ৯টা–রাত ৯টা"],["urgent_only","শুধু জরুরি হলে"],["","(বসানো নেই)"]];
+  else if(type==="statusRequest") opts=[["active","দাতা খোঁজা হচ্ছে"],["donor_found","দাতা পাওয়া গেছে"],
+    ["donor_on_way","দাতা হাসপাতালে যাচ্ছেন"],["fulfilled","সম্পন্ন"],["cancelled","বাতিল"],["hidden","লুকানো (hidden)"]];
   else if(type==="statusReport") opts=[["open","open"],["resolved","resolved"],["hidden","hidden"]];
   if(opts) return '<div class="field"><label for="'+id+'">'+escapeHtml(label)+'</label><select id="'+id+'">'+
     opts.map(function(o){return '<option value="'+escapeHtml(o[0])+'"'+(String(v||"")===o[0]?" selected":"")+'>'+escapeHtml(o[1])+'</option>';}).join("")+'</select></div>';
